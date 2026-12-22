@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
-  Activity, Archive, ArrowDownRight, ArrowUpRight, Bell, BellRing, BookOpen, BriefcaseBusiness,
+  Activity, AlertTriangle, Archive, ArrowDownRight, ArrowUpRight, Bell, BellRing, BookOpen, BriefcaseBusiness,
   CalendarDays, Check, CheckCircle2, ChevronRight, Clock3, ExternalLink, FileCheck2, Filter,
   GraduationCap, Globe2, LayoutDashboard, LogOut, Menu, Plus, Radar, RefreshCw, Search,
   Settings2, ShieldCheck, Smartphone, Sparkles, Target, X
@@ -11,11 +11,14 @@ import type { Opportunity, Category } from '@/lib/types';
 
 type Settings={vapidPublicKey:string|null;channels:{webPush:boolean;email:boolean;telegram:boolean};updateTime:string};
 type Nav='overview'|'opportunities'|'calendar'|'settings';
+type ScanReport={status:'running'|'success'|'partial'|'error';startedAt:string;completedAt?:string;scanned:number;added:number;updated:number;skipped:number;reminders:number;errors:string[];message?:string};
+const LAST_SCAN_KEY='opportunityos:lastSuccessfulScanAt';
 const categoryMeta:Record<Category,{label:string;icon:string}>={
  government_job:{label:'Government',icon:'🏛️'},psu:{label:'PSU',icon:'⚙️'},pg_entrance:{label:'PG entrance',icon:'🎓'},open_source:{label:'Open source',icon:'💻'},internship:{label:'Internship',icon:'🧪'},full_time:{label:'Full-time',icon:'💼'},scholarship:{label:'Scholarship',icon:'🏅'},research:{label:'Research',icon:'🔬'}
 };
 const navItems:Array<{id:Nav;label:string;icon:typeof LayoutDashboard}>=[{id:'overview',label:'Overview',icon:LayoutDashboard},{id:'opportunities',label:'Opportunities',icon:Target},{id:'calendar',label:'Timeline',icon:CalendarDays},{id:'settings',label:'Settings',icon:Settings2}];
 function displayDate(date:string|null){if(!date)return 'Not announced';return new Date(`${date}T00:00:00`).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});}
+function displayDateTime(iso:string|null){if(!iso)return 'Never';const d=new Date(iso);if(Number.isNaN(d.getTime()))return 'Never';return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+' IST';}
 function dateDiff(date:string){const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());return Math.ceil((Date.parse(`${date}T00:00:00Z`)-Date.parse(today+'T00:00:00Z'))/86400000);}
 function nextMilestone(o:Opportunity){const list=[['application_deadline','Apply by'],['exam_date','Exam'],['application_open_date','Opens'],['result_date','Result']] as const;const upcoming=list.map(([field,label])=>({date:o[field],label})).filter(x=>x.date&&dateDiff(x.date)>=0).sort((a,b)=>a.date!.localeCompare(b.date!));return upcoming[0]||null;}
 function countdown(date:string){const d=dateDiff(date);if(d===0)return 'Today';if(d===1)return 'Tomorrow';return `${d} days left`;}
@@ -23,8 +26,30 @@ function initials(text:string){return text.split(/\s+/).slice(0,2).map(x=>x[0]).
 function urlBase64ToUint8Array(base64String:string){const padding='='.repeat((4-base64String.length%4)%4);const base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');const raw=window.atob(base64);return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));}
 
 export default function Dashboard(){
- const [items,setItems]=useState<Opportunity[]>([]);const [settings,setSettings]=useState<Settings|null>(null);const [nav,setNav]=useState<Nav>('overview');const [search,setSearch]=useState('');const [category,setCategory]=useState('all');const [loading,setLoading]=useState(true);const [scanning,setScanning]=useState(false);const [testing,setTesting]=useState(false);const [toast,setToast]=useState('');const [pushEnabled,setPushEnabled]=useState(false);const [deferredPrompt,setDeferredPrompt]=useState<any>(null);const [showInstallHelp,setShowInstallHelp]=useState(false);const [mobileMenu,setMobileMenu]=useState(false);
- const load=useCallback(async()=>{setLoading(true);try{const [a,b]=await Promise.all([fetch('/api/opportunities'),fetch('/api/settings')]);if(a.status===401){window.location.href='/login';return;}const ad=await a.json();const bd=await b.json();setItems(ad.opportunities||[]);setSettings(bd);}catch{setToast('Could not load data. Check your database setup.');}finally{setLoading(false);}},[]);
+ const [items,setItems]=useState<Opportunity[]>([]);const [settings,setSettings]=useState<Settings|null>(null);const [nav,setNav]=useState<Nav>('overview');const [search,setSearch]=useState('');const [category,setCategory]=useState('all');const [loading,setLoading]=useState(true);const [loadError,setLoadError]=useState<string|null>(null);const [scanning,setScanning]=useState(false);const [scanReport,setScanReport]=useState<ScanReport|null>(null);const [lastSuccessfulScanAt,setLastSuccessfulScanAt]=useState<string|null>(null);const [testing,setTesting]=useState(false);const [toast,setToast]=useState('');const [pushEnabled,setPushEnabled]=useState(false);const [deferredPrompt,setDeferredPrompt]=useState<any>(null);const [showInstallHelp,setShowInstallHelp]=useState(false);const [mobileMenu,setMobileMenu]=useState(false);
+ const load=useCallback(async()=>{
+  setLoading(true);
+  setLoadError(null);
+  try{
+   const [a,b]=await Promise.all([fetch('/api/opportunities'),fetch('/api/settings')]);
+   if(a.status===401||b.status===401){window.location.href='/login';return;}
+   const ad=await a.json().catch(()=>({}));
+   const bd=await b.json().catch(()=>({}));
+   if(b.ok)setSettings(bd);
+   if(!a.ok){
+    setItems([]);
+    setLoadError(typeof ad.error==='string'?ad.error:`Failed to load opportunities (HTTP ${a.status}).`);
+   }else{
+    const list=(ad.opportunities||[]) as Opportunity[];
+    setItems(list);
+    const latestVerified=list.map(o=>o.last_verified_at).filter((x):x is string=>!!x).sort().at(-1)||null;
+    if(latestVerified)setLastSuccessfulScanAt(prev=>prev&&prev>latestVerified?prev:latestVerified);
+   }
+  }catch(e){
+   setLoadError(e instanceof Error?e.message:'Could not load data. Check your database setup.');
+  }finally{setLoading(false);}
+ },[]);
+ useEffect(()=>{try{const saved=window.localStorage.getItem(LAST_SCAN_KEY);if(saved)setLastSuccessfulScanAt(saved);}catch{}},[]);
  useEffect(()=>{load();const handler=(e:Event)=>{e.preventDefault();setDeferredPrompt(e);};window.addEventListener('beforeinstallprompt',handler);return()=>window.removeEventListener('beforeinstallprompt',handler);},[load]);
  useEffect(()=>{if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').then(reg=>{if(reg.pushManager)reg.pushManager.getSubscription().then(s=>setPushEnabled(!!s));}).catch(()=>{});},[]);
  useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),4200);return()=>clearTimeout(t);}},[toast]);
@@ -34,7 +59,45 @@ export default function Dashboard(){
  const upcomingExams=items.filter(o=>o.exam_date&&dateDiff(o.exam_date)>=0).length;
  const newlyDiscovered=items.filter(o=>Date.now()-Date.parse(o.discovered_at)<7*86400000).length;
  async function enablePush(){try{if(!('serviceWorker'in navigator)||!('PushManager'in window)||!settings?.vapidPublicKey)throw new Error('Push is not configured. Add VAPID keys and redeploy.');const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);const isInstalled=window.matchMedia('(display-mode: standalone)').matches||Boolean((navigator as Navigator&{standalone?:boolean}).standalone);if(isIOS&&!isInstalled){setShowInstallHelp(true);throw new Error('On iPhone, add OpportunityOS to the Home Screen first, then enable notifications.');}const permission=await Notification.requestPermission();if(permission!=='granted')throw new Error('Notification permission was not granted.');const reg=await navigator.serviceWorker.register('/sw.js');const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(settings.vapidPublicKey)});const r=await fetch('/api/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sub)});if(!r.ok)throw new Error((await r.json()).error||'Unable to save notification subscription.');setPushEnabled(true);setToast('Phone notifications are enabled.');}catch(e){setToast(e instanceof Error?e.message:'Could not enable notifications.');}}
- async function runScan(){setScanning(true);try{const r=await fetch('/api/scan',{method:'POST'});const data=await r.json();if(!r.ok)throw new Error(data.error||'Scan failed');setToast(`Scan complete · ${data.discovery.added} new · ${data.discovery.updated} date changes`);await load();}catch(e){setToast(e instanceof Error?e.message:'Scan failed.');}finally{setScanning(false);}}
+ async function runScan(){
+  const startedAt=new Date().toISOString();
+  setScanning(true);
+  setScanReport({status:'running',startedAt,scanned:0,added:0,updated:0,skipped:0,reminders:0,errors:[],message:'Searching official domains, fetching notices and verifying dates…'});
+  try{
+   const r=await fetch('/api/scan',{method:'POST'});
+   if(r.status===401){window.location.href='/login';return;}
+   const data=await r.json().catch(()=>({}));
+   if(!r.ok)throw new Error(typeof data.error==='string'?data.error:`Scan failed (HTTP ${r.status}).`);
+   const d=data.discovery||{scanned:0,added:0,updated:0,skipped:0,errors:[]};
+   const rem=data.reminders||{reminders:0};
+   const errors=Array.isArray(d.errors)?d.errors.map(String):[];
+   const completedAt=new Date().toISOString();
+   const hasErrors=errors.length>0;
+   const report:ScanReport={
+    status:hasErrors?'partial':'success',
+    startedAt,
+    completedAt,
+    scanned:Number(d.scanned||0),
+    added:Number(d.added||0),
+    updated:Number(d.updated||0),
+    skipped:Number(d.skipped||0),
+    reminders:Number(rem.reminders||0),
+    errors,
+    message:hasErrors?`Scan finished with ${errors.length} issue${errors.length===1?'':'s'}.`:`Scan complete · ${Number(d.scanned||0)} sources checked.`
+   };
+   setScanReport(report);
+   if(!hasErrors){
+    setLastSuccessfulScanAt(completedAt);
+    try{window.localStorage.setItem(LAST_SCAN_KEY,completedAt);}catch{}
+   }
+   setToast(hasErrors?`Scan completed with ${errors.length} error(s): ${errors[0]}`:`Scan complete · ${report.scanned} scanned · ${report.added} new · ${report.updated} updated`);
+   await load();
+  }catch(e){
+   const message=e instanceof Error?e.message:'Scan failed.';
+   setScanReport({status:'error',startedAt,completedAt:new Date().toISOString(),scanned:0,added:0,updated:0,skipped:0,reminders:0,errors:[message],message});
+   setToast(message);
+  }finally{setScanning(false);}
+ }
  async function archive(id:string){try{const r=await fetch(`/api/opportunities/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({archived:true})});if(!r.ok)throw new Error('Could not archive opportunity');setItems(x=>x.filter(i=>i.id!==id));setToast('Opportunity archived.');}catch(e){setToast(String(e));}}
  async function testNotifications(){setTesting(true);try{const r=await fetch('/api/notifications/test',{method:'POST'});const data=await r.json();if(!r.ok)throw new Error(data.error||'Test failed');setToast(`Test sent via ${data.delivered.join(', ')}.`);}catch(e){setToast(e instanceof Error?e.message:'Notification test failed.');}finally{setTesting(false);}}
  async function logout(){await fetch('/api/auth/logout',{method:'POST'});window.location.href='/login';}
@@ -53,6 +116,8 @@ export default function Dashboard(){
   <main className="main-area">
    <header className="topbar"><button className="icon-btn menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/> <b>{pageTitle}</b></div><div className="top-actions"><div className="live-pill"><span/> DAILY MONITOR</div><button className="icon-btn" onClick={load} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AC</div></div></header>
    <div className="content-wrap">
+    {loadError&&<div className="alert-banner error" role="alert"><AlertTriangle size={17}/><div><b>Database or backend error</b><p>{loadError}</p></div><button className="icon-btn" onClick={()=>setLoadError(null)} aria-label="Dismiss error"><X size={15}/></button></div>}
+    {(nav==='overview'||nav==='opportunities')&&<ScanStatusPanel report={scanReport} lastSuccessfulScanAt={lastSuccessfulScanAt} onDismiss={()=>setScanReport(null)}/>}
     {nav==='overview'&&<>
      <section className="welcome-row"><div><div className="eyebrow"><Sparkles size={14}/> YOUR OPPORTUNITY RADAR</div><h1>Your opportunity radar<span className="heading-dot">.</span></h1><p>Every opening, exam and deadline. One place. No missed dates.</p></div><button className="primary-btn compact" onClick={runScan} disabled={scanning}><RefreshCw size={16} className={scanning?'spin':''}/>{scanning?'Scanning official sites':'Run a scan'}</button></section>
      <section className="stat-grid">
@@ -90,3 +155,35 @@ function Rule({color,time,cadence:freq}:{color:string;time:string;cadence:string
 function Channel({icon,name,description,ready,active,action,actionLabel}:{icon:ReactNode;name:string;description:string;ready:boolean;active?:boolean;action?:()=>void;actionLabel?:string}){return <div className="channel-row"><div className="channel-icon">{icon}</div><div className="channel-copy"><b>{name}</b><p>{description}</p></div><div className="channel-state"><span className={ready?'state-ready':'state-missing'}>{active?'Active':ready?'Configured':'Setup needed'}</span>{action&&<button onClick={action}>{actionLabel}</button>}</div></div>}
 function Empty({icon,title,text}:{icon:ReactNode;title:string;text:string}){return <div className="empty-state"><div>{icon}</div><b>{title}</b><p>{text}</p></div>}
 function Loading(){return <div className="loading-state"><span className="loader"/>Loading your tracker…</div>}
+function ScanStatusPanel({report,lastSuccessfulScanAt,onDismiss}:{report:ScanReport|null;lastSuccessfulScanAt:string|null;onDismiss:()=>void}){
+ if(!report){
+  return <div className="scan-strip"><span><Clock3 size={14}/> Last successful scan: <b>{displayDateTime(lastSuccessfulScanAt)}</b></span></div>;
+ }
+ const badgeLabel=report.status==='running'?'Scanning…':report.status==='success'?'Completed':report.status==='partial'?'Completed with errors':'Failed';
+ return <section className={`panel scan-panel scan-${report.status}`} aria-live="polite">
+  <div className="scan-head">
+   <div className="scan-title">
+    {report.status==='running'?<RefreshCw size={17} className="spin"/>:report.status==='success'?<CheckCircle2 size={17}/>:<AlertTriangle size={17}/>}
+    <div>
+     <b>{report.message||'Official source scan'}</b>
+     <small>Last successful scan: {displayDateTime(lastSuccessfulScanAt)}{report.completedAt?` · This run: ${displayDateTime(report.completedAt)}`:''}</small>
+    </div>
+   </div>
+   <div className="scan-head-right">
+    <span className={`scan-badge ${report.status}`}>{badgeLabel}</span>
+    {report.status!=='running'&&<button className="icon-btn" onClick={onDismiss} aria-label="Dismiss scan report"><X size={15}/></button>}
+   </div>
+  </div>
+  {report.status!=='running'&&<div className="scan-metrics">
+   <div><span>Sources scanned</span><b>{report.scanned}</b></div>
+   <div><span>New discovered</span><b>{report.added}</b></div>
+   <div><span>Date updates</span><b>{report.updated}</b></div>
+   <div><span>Skipped</span><b>{report.skipped}</b></div>
+   <div><span>Failed / errors</span><b>{report.errors.length}</b></div>
+  </div>}
+  {report.errors.length>0&&<div className="scan-errors">
+   <b>Error &amp; failed source details</b>
+   <ul>{report.errors.map((err,idx)=><li key={`${idx}-${err.slice(0,24)}`}>{err}</li>)}</ul>
+  </div>}
+ </section>;
+}
