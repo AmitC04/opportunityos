@@ -1,189 +1,1481 @@
 'use client';
+
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import type { ReactNode } from 'react';
 import {
-  Activity, AlertTriangle, Archive, ArrowDownRight, ArrowUpRight, Bell, BellRing, BookOpen, BriefcaseBusiness,
-  CalendarDays, Check, CheckCircle2, ChevronRight, Clock3, ExternalLink, FileCheck2, Filter,
-  GraduationCap, Globe2, LayoutDashboard, LogOut, Menu, Plus, Radar, RefreshCw, Search,
-  Settings2, ShieldCheck, Smartphone, Sparkles, Target, X
+  Activity,
+  AlertTriangle,
+  Bell,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Compass,
+  Download,
+  ExternalLink,
+  History,
+  LayoutDashboard,
+  ListFilter,
+  LogOut,
+  RefreshCw,
+  Send,
+  Settings as SettingsIcon,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
 } from 'lucide-react';
-import type { Opportunity, Category } from '@/lib/types';
+import {
+  CATEGORIES,
+  USER_STATUSES,
+  VERIFICATION_STATUSES,
+  type Category,
+  type DailyBriefingReport,
+  type DateChangeRecord,
+  type NotificationLogRecord,
+  type Opportunity,
+  type ScanRun,
+  type UserStatus,
+  type VerificationStatus,
+} from '@/lib/types';
 
-type Settings={vapidPublicKey:string|null;channels:{webPush:boolean;email:boolean;telegram:boolean};updateTime:string};
-type Nav='overview'|'opportunities'|'calendar'|'settings';
-type ScanReport={status:'running'|'success'|'partial'|'error';startedAt:string;completedAt?:string;scanned:number;added:number;updated:number;skipped:number;reminders:number;errors:string[];message?:string};
-const LAST_SCAN_KEY='opportunityos:lastSuccessfulScanAt';
-const categoryMeta:Record<Category,{label:string;icon:string}>={
- government_job:{label:'Government',icon:'🏛️'},psu:{label:'PSU',icon:'⚙️'},pg_entrance:{label:'PG entrance',icon:'🎓'},open_source:{label:'Open source',icon:'💻'},internship:{label:'Internship',icon:'🧪'},full_time:{label:'Full-time',icon:'💼'},scholarship:{label:'Scholarship',icon:'🏅'},research:{label:'Research',icon:'🔬'}
+type TabKey = 'overview' | 'opportunities' | 'timeline' | 'settings';
+type PersonalizedKey = 'ece' | 'batch2027' | 'comp' | 'remote' | 'research';
+
+type BeforeInstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 };
-const navItems:Array<{id:Nav;label:string;icon:typeof LayoutDashboard}>=[{id:'overview',label:'Overview',icon:LayoutDashboard},{id:'opportunities',label:'Opportunities',icon:Target},{id:'calendar',label:'Timeline',icon:CalendarDays},{id:'settings',label:'Settings',icon:Settings2}];
-function displayDate(date:string|null){if(!date)return 'Not announced';return new Date(`${date}T00:00:00`).toLocaleDateString('en-IN',{day:'numeric',month:'short',year:'numeric'});}
-function displayDateTime(iso:string|null){if(!iso)return 'Never';const d=new Date(iso);if(Number.isNaN(d.getTime()))return 'Never';return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'})+' IST';}
-function dateDiff(date:string){const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());return Math.ceil((Date.parse(`${date}T00:00:00Z`)-Date.parse(today+'T00:00:00Z'))/86400000);}
-function nextMilestone(o:Opportunity){const list=[['application_deadline','Apply by'],['exam_date','Exam'],['application_open_date','Opens'],['result_date','Result']] as const;const upcoming=list.map(([field,label])=>({date:o[field],label})).filter(x=>x.date&&dateDiff(x.date)>=0).sort((a,b)=>a.date!.localeCompare(b.date!));return upcoming[0]||null;}
-function countdown(date:string){const d=dateDiff(date);if(d===0)return 'Today';if(d===1)return 'Tomorrow';return `${d} days left`;}
-function initials(text:string){return text.split(/\s+/).slice(0,2).map(x=>x[0]).join('').toUpperCase();}
-function urlBase64ToUint8Array(base64String:string){const padding='='.repeat((4-base64String.length%4)%4);const base64=(base64String+padding).replace(/-/g,'+').replace(/_/g,'/');const raw=window.atob(base64);return Uint8Array.from([...raw].map(c=>c.charCodeAt(0)));}
 
-export default function Dashboard(){
- const [items,setItems]=useState<Opportunity[]>([]);const [settings,setSettings]=useState<Settings|null>(null);const [nav,setNav]=useState<Nav>('overview');const [search,setSearch]=useState('');const [category,setCategory]=useState('all');const [loading,setLoading]=useState(true);const [loadError,setLoadError]=useState<string|null>(null);const [scanning,setScanning]=useState(false);const [scanReport,setScanReport]=useState<ScanReport|null>(null);const [lastSuccessfulScanAt,setLastSuccessfulScanAt]=useState<string|null>(null);const [testing,setTesting]=useState(false);const [toast,setToast]=useState('');const [pushEnabled,setPushEnabled]=useState(false);const [deferredPrompt,setDeferredPrompt]=useState<any>(null);const [showInstallHelp,setShowInstallHelp]=useState(false);const [mobileMenu,setMobileMenu]=useState(false);
- const load=useCallback(async()=>{
-  setLoading(true);
-  setLoadError(null);
-  try{
-   const [a,b]=await Promise.all([fetch('/api/opportunities'),fetch('/api/settings')]);
-   if(a.status===401||b.status===401){window.location.href='/login';return;}
-   const ad=await a.json().catch(()=>({}));
-   const bd=await b.json().catch(()=>({}));
-   if(b.ok)setSettings(bd);
-   if(!a.ok){
-    setItems([]);
-    setLoadError(typeof ad.error==='string'?ad.error:`Failed to load opportunities (HTTP ${a.status}).`);
-   }else{
-    const list=(ad.opportunities||[]) as Opportunity[];
-    setItems(list);
-    const latestVerified=list.map(o=>o.last_verified_at).filter((x):x is string=>!!x).sort().at(-1)||null;
-    if(latestVerified)setLastSuccessfulScanAt(prev=>prev&&prev>latestVerified?prev:latestVerified);
-   }
-  }catch(e){
-   setLoadError(e instanceof Error?e.message:'Could not load data. Check your database setup.');
-  }finally{setLoading(false);}
- },[]);
- useEffect(()=>{try{const saved=window.localStorage.getItem(LAST_SCAN_KEY);if(saved)setLastSuccessfulScanAt(saved);}catch{}},[]);
- useEffect(()=>{load();const handler=(e:Event)=>{e.preventDefault();setDeferredPrompt(e);};window.addEventListener('beforeinstallprompt',handler);return()=>window.removeEventListener('beforeinstallprompt',handler);},[load]);
- useEffect(()=>{if('serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js').then(reg=>{if(reg.pushManager)reg.pushManager.getSubscription().then(s=>setPushEnabled(!!s));}).catch(()=>{});},[]);
- useEffect(()=>{if(toast){const t=setTimeout(()=>setToast(''),4200);return()=>clearTimeout(t);}},[toast]);
- const filtered=useMemo(()=>items.filter(o=>(category==='all'||o.category===category)&&`${o.title} ${o.organization||''} ${o.summary||''}`.toLowerCase().includes(search.toLowerCase())),[items,category,search]);
- const upcoming=useMemo(()=>items.map(o=>({o,m:nextMilestone(o)})).filter(x=>x.m).sort((a,b)=>a.m!.date!.localeCompare(b.m!.date!)),[items]);
- const openApplications=items.filter(o=>o.application_deadline&&dateDiff(o.application_deadline)>=0).length;
- const upcomingExams=items.filter(o=>o.exam_date&&dateDiff(o.exam_date)>=0).length;
- const newlyDiscovered=items.filter(o=>Date.now()-Date.parse(o.discovered_at)<7*86400000).length;
- async function enablePush(){try{if(!('serviceWorker'in navigator)||!('PushManager'in window)||!settings?.vapidPublicKey)throw new Error('Push is not configured. Add VAPID keys and redeploy.');const isIOS=/iphone|ipad|ipod/i.test(navigator.userAgent);const isInstalled=window.matchMedia('(display-mode: standalone)').matches||Boolean((navigator as Navigator&{standalone?:boolean}).standalone);if(isIOS&&!isInstalled){setShowInstallHelp(true);throw new Error('On iPhone, add OpportunityOS to the Home Screen first, then enable notifications.');}const permission=await Notification.requestPermission();if(permission!=='granted')throw new Error('Notification permission was not granted.');const reg=await navigator.serviceWorker.register('/sw.js');const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:urlBase64ToUint8Array(settings.vapidPublicKey)});const r=await fetch('/api/push/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(sub)});if(!r.ok)throw new Error((await r.json()).error||'Unable to save notification subscription.');setPushEnabled(true);setToast('Phone notifications are enabled.');}catch(e){setToast(e instanceof Error?e.message:'Could not enable notifications.');}}
- async function runScan(){
-  const startedAt=new Date().toISOString();
-  setScanning(true);
-  setScanReport({status:'running',startedAt,scanned:0,added:0,updated:0,skipped:0,reminders:0,errors:[],message:'Searching official domains, fetching notices and verifying dates…'});
-  try{
-   const r=await fetch('/api/scan',{method:'POST'});
-   if(r.status===401){window.location.href='/login';return;}
-   const data=await r.json().catch(()=>({}));
-   if(!r.ok)throw new Error(typeof data.error==='string'?data.error:`Scan failed (HTTP ${r.status}).`);
-   const d=data.discovery||{scanned:0,added:0,updated:0,skipped:0,errors:[]};
-   const rem=data.reminders||{reminders:0};
-   const errors=Array.isArray(d.errors)?d.errors.map(String):[];
-   const completedAt=new Date().toISOString();
-   const hasErrors=errors.length>0;
-   const report:ScanReport={
-    status:hasErrors?'partial':'success',
-    startedAt,
-    completedAt,
-    scanned:Number(d.scanned||0),
-    added:Number(d.added||0),
-    updated:Number(d.updated||0),
-    skipped:Number(d.skipped||0),
-    reminders:Number(rem.reminders||0),
-    errors,
-    message:hasErrors?`Scan finished with ${errors.length} issue${errors.length===1?'':'s'}.`:`Scan complete · ${Number(d.scanned||0)} sources checked.`
-   };
-   setScanReport(report);
-   if(!hasErrors){
-    setLastSuccessfulScanAt(completedAt);
-    try{window.localStorage.setItem(LAST_SCAN_KEY,completedAt);}catch{}
-   }
-   setToast(hasErrors?`Scan completed with ${errors.length} error(s): ${errors[0]}`:`Scan complete · ${report.scanned} scanned · ${report.added} new · ${report.updated} updated`);
-   await load();
-  }catch(e){
-   const message=e instanceof Error?e.message:'Scan failed.';
-   setScanReport({status:'error',startedAt,completedAt:new Date().toISOString(),scanned:0,added:0,updated:0,skipped:0,reminders:0,errors:[message],message});
-   setToast(message);
-  }finally{setScanning(false);}
- }
- async function archive(id:string){try{const r=await fetch(`/api/opportunities/${id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({archived:true})});if(!r.ok)throw new Error('Could not archive opportunity');setItems(x=>x.filter(i=>i.id!==id));setToast('Opportunity archived.');}catch(e){setToast(String(e));}}
- async function testNotifications(){setTesting(true);try{const r=await fetch('/api/notifications/test',{method:'POST'});const data=await r.json();if(!r.ok)throw new Error(data.error||'Test failed');setToast(`Test sent via ${data.delivered.join(', ')}.`);}catch(e){setToast(e instanceof Error?e.message:'Notification test failed.');}finally{setTesting(false);}}
- async function logout(){await fetch('/api/auth/logout',{method:'POST'});window.location.href='/login';}
- async function install(){if(deferredPrompt){await deferredPrompt.prompt();setDeferredPrompt(null);}else setShowInstallHelp(true);}
- const pageTitle=navItems.find(n=>n.id===nav)?.label||'Overview';
- return <div className="app-shell">
-  <aside className={`sidebar ${mobileMenu?'sidebar-open':''}`}>
-   <div className="brand"><div className="brand-mark small"><Radar size={20}/></div><div><strong>Opportunity<span>OS</span></strong><small>PERSONAL TRACKER</small></div><button className="icon-btn close-sidebar" onClick={()=>setMobileMenu(false)}><X size={18}/></button></div>
-   <div className="sidebar-label">WORKSPACE</div><nav>{navItems.map(n=><button key={n.id} onClick={()=>{setNav(n.id);setMobileMenu(false);}} className={`nav-link ${nav===n.id?'active':''}`}><n.icon size={18}/><span>{n.label}</span>{n.id==='opportunities'&&items.length>0&&<em>{items.length}</em>}</button>)}</nav>
-   <div className="side-spacer"/>
-   <div className="sidebar-status"><div className="status-orb"><ShieldCheck size={18}/></div><div><b>Official sources only</b><span>Verified dates, not guesses</span></div></div>
-   <button className="nav-link logout-link" onClick={logout}><LogOut size={18}/><span>Sign out</span></button>
-   <div className="sidebar-bottom">PRIVATE WORKSPACE <span>·</span> INDIA / IST</div>
-  </aside>
-  {mobileMenu&&<button className="scrim" aria-label="Close menu" onClick={()=>setMobileMenu(false)}/>}
-  <main className="main-area">
-   <header className="topbar"><button className="icon-btn menu-toggle" onClick={()=>setMobileMenu(true)}><Menu size={20}/></button><div className="breadcrumb">Workspace <ChevronRight size={14}/> <b>{pageTitle}</b></div><div className="top-actions"><div className="live-pill"><span/> DAILY MONITOR</div><button className="icon-btn" onClick={load} title="Refresh"><RefreshCw size={17}/></button><div className="avatar">AC</div></div></header>
-   <div className="content-wrap">
-    {loadError&&<div className="alert-banner error" role="alert"><AlertTriangle size={17}/><div><b>Database or backend error</b><p>{loadError}</p></div><button className="icon-btn" onClick={()=>setLoadError(null)} aria-label="Dismiss error"><X size={15}/></button></div>}
-    {(nav==='overview'||nav==='opportunities')&&<ScanStatusPanel report={scanReport} lastSuccessfulScanAt={lastSuccessfulScanAt} onDismiss={()=>setScanReport(null)}/>}
-    {nav==='overview'&&<>
-     <section className="welcome-row"><div><div className="eyebrow"><Sparkles size={14}/> YOUR OPPORTUNITY RADAR</div><h1>Your opportunity radar<span className="heading-dot">.</span></h1><p>Every opening, exam and deadline. One place. No missed dates.</p></div><button className="primary-btn compact" onClick={runScan} disabled={scanning}><RefreshCw size={16} className={scanning?'spin':''}/>{scanning?'Scanning official sites':'Run a scan'}</button></section>
-     <section className="stat-grid">
-      <StatCard icon={<Target/>} label="Tracked opportunities" value={items.length} foot="Verified official records" tone="mint"/>
-      <StatCard icon={<Clock3/>} label="Application deadlines" value={openApplications} foot="Still open or upcoming" tone="blue"/>
-      <StatCard icon={<GraduationCap/>} label="Upcoming exams" value={upcomingExams} foot="Dates confirmed at source" tone="purple"/>
-      <StatCard icon={<Sparkles/>} label="New this week" value={newlyDiscovered} foot="Discovered in the last 7 days" tone="amber"/>
-     </section>
-     <section className="main-grid">
-      <div className="panel opportunities-panel"><div className="panel-head"><div><div className="eyebrow">YOUR WATCHLIST</div><h2>Coming up next</h2></div><button className="text-button" onClick={()=>setNav('opportunities')}>View all <ChevronRight size={15}/></button></div>
-       {loading?<Loading/>:upcoming.length?<div className="opportunity-list">{upcoming.slice(0,6).map(({o,m})=><OpportunityRow key={o.id} item={o} milestone={m!} onArchive={archive}/>)}</div>:<Empty icon={<CalendarDays/>} title="Your timeline is clear" text="Verified opportunities will appear here after the daily scan finds them."/>}
-      </div>
-      <div className="right-stack">
-       <div className="panel radar-panel"><div className="panel-head"><div><div className="eyebrow">AUTOMATION</div><h2>Daily radar</h2></div><div className="radar-icon"><Radar size={19}/></div></div><div className="radar-time">08:00 <span>AM</span></div><p>Every day · Asia/Kolkata</p><div className="radar-divider"/><div className="checkline"><CheckCircle2 size={16}/> Official recruitment & exam sites</div><div className="checkline"><CheckCircle2 size={16}/> Date change detection</div><div className="checkline"><CheckCircle2 size={16}/> Personal reminder schedule</div><div className="radar-foot"><span className="green-dot"/> {settings?.channels?Object.values(settings.channels).filter(Boolean).length:0} notification channels configured</div></div>
-       <div className="panel push-panel"><div className="push-icon"><BellRing size={19}/></div><div className="push-copy"><h3>{pushEnabled?'Phone alerts are on':'Get alerts on your phone'}</h3><p>{pushEnabled?'This device is subscribed to OpportunityOS.':'Install the app and enable push notifications to get reminders even when it is closed.'}</p></div><button className="outline-btn full" onClick={pushEnabled?install:enablePush}>{pushEnabled?'Install / app help':'Enable phone notifications'} <ChevronRight size={15}/></button></div>
-      </div>
-     </section>
-     <section className="bottom-grid"><div className="panel category-panel"><div className="panel-head"><div><div className="eyebrow">TRACKING SCOPE</div><h2>All categories</h2></div><Globe2 size={18} className="subtle-icon"/></div><div className="category-grid">{Object.entries(categoryMeta).map(([key,val])=><button key={key} className="category-chip" onClick={()=>{setCategory(key);setNav('opportunities');}}><span>{val.icon}</span><b>{val.label}</b><ChevronRight size={14}/></button>)}</div></div>
-      <div className="panel reminder-panel"><div className="panel-head"><div><div className="eyebrow">SMART REMINDERS</div><h2>Your reminder rhythm</h2></div><Bell size={18} className="subtle-icon"/></div><div className="reminder-rules"><Rule color="mint" time="30+ days" cadence="Every 3 days"/><Rule color="blue" time="8–30 days" cadence="Every 2 days"/><Rule color="amber" time="0–7 days" cadence="Daily"/></div><p className="micro-note">Application deadlines and exam dates are tracked independently.</p></div>
-     </section>
-    </>}
-    {nav==='opportunities'&&<><section className="page-heading"><div><div className="eyebrow">YOUR TRACKED DATABASE</div><h1>Opportunities<span className="heading-dot">.</span></h1><p>Every record must link back to an approved official source.</p></div><button className="primary-btn compact" disabled={scanning} onClick={runScan}><RefreshCw size={16} className={scanning?'spin':''}/>Scan now</button></section><div className="filter-bar"><div className="search-field"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search roles, exams, organisations…"/></div><div className="select-field"><Filter size={16}/><select value={category} onChange={e=>setCategory(e.target.value)}><option value="all">All categories</option>{Object.entries(categoryMeta).map(([k,v])=><option value={k} key={k}>{v.label}</option>)}</select></div></div>{loading?<Loading/>:filtered.length?<div className="all-opportunities">{filtered.map(o=><OpportunityCard key={o.id} item={o} onArchive={archive}/>)}</div>:<Empty icon={<Search/>} title="No matching opportunities" text="Try another category or wait for the next official-source scan."/>}</>}
-    {nav==='calendar'&&<><section className="page-heading"><div><div className="eyebrow">DEADLINES & EXAM DATES</div><h1>Timeline<span className="heading-dot">.</span></h1><p>Upcoming milestones extracted from verified official notifications.</p></div></section>{loading?<Loading/>:upcoming.length?<div className="timeline">{upcoming.map(({o,m})=><div className="timeline-item" key={`${o.id}-${m!.label}`}><div className="timeline-date"><b>{new Date(`${m!.date}T00:00:00`).getDate()}</b><span>{new Date(`${m!.date}T00:00:00`).toLocaleDateString('en-IN',{month:'short'})}</span></div><div className="timeline-line"/><div className="timeline-body"><div className="timeline-top"><b>{o.title}</b><span>{countdown(m!.date!)}</span></div><p>{m!.label} · {displayDate(m!.date)}</p><small>{o.organization||categoryMeta[o.category].label} · Officially verified</small></div><a href={o.source_url} target="_blank" rel="noreferrer" className="icon-btn"><ExternalLink size={16}/></a></div>)}</div>:<Empty icon={<CalendarDays/>} title="No upcoming dates yet" text="The timeline fills as the scanner verifies dates from official notices."/>}</>}
-    {nav==='settings'&&<><section className="page-heading"><div><div className="eyebrow">PERSONAL PREFERENCES</div><h1>Settings<span className="heading-dot">.</span></h1><p>Notification channels, schedule and verification policy.</p></div></section><div className="settings-grid"><div className="panel settings-panel"><h2>Notification channels</h2><p className="panel-description">Connect the channels you selected. Credentials stay in your private deployment environment.</p><Channel icon={<Smartphone/>} name="Web push" description="Alerts on the phone where this app is installed" ready={!!settings?.channels.webPush} active={pushEnabled} action={enablePush} actionLabel={pushEnabled?'Enabled':'Enable on this device'}/><Channel icon={<Activity/>} name="Email" description="Daily digest, date changes and reminders via Resend" ready={!!settings?.channels.email}/><Channel icon={<Bell/>} name="Telegram" description="Instant messages to your private Telegram chat" ready={!!settings?.channels.telegram}/><button className="outline-btn full" onClick={testNotifications} disabled={testing}>{testing?'Sending test…':'Send test notification'} <ChevronRight size={15}/></button></div><div className="panel settings-panel"><h2>Daily automation</h2><div className="setting-large"><span className="setting-time">08:00</span><span>AM · Asia/Kolkata (IST)</span></div><p className="panel-description">A daily run discovers new listings, checks existing official pages for changed dates, and sends reminders that are due.</p><div className="setting-row"><span>Discovery frequency</span><b>Every day</b></div><div className="setting-row"><span>First reminder cadence</span><b>Every 3 days</b></div><div className="setting-row"><span>Scope</span><b>All 8 categories</b></div></div><div className="panel settings-panel"><h2>Verification policy</h2><div className="policy-row"><ShieldCheck/><div><b>Official domains only</b><p>Search leads are discarded unless the destination host is on the approved registry.</p></div></div><div className="policy-row"><FileCheck2/><div><b>Evidence-backed dates</b><p>A date is stored only when an exact quote from the fetched official page supports it.</p></div></div><div className="policy-row"><Archive/><div><b>PDFs and uncertain pages</b><p>Not auto-published in this first version. They require a later PDF parser or manual review.</p></div></div></div><div className="panel settings-panel install-panel"><h2>Install on your phone</h2><p className="panel-description">Add OpportunityOS to your home screen for an app-like, full-screen experience.</p><button className="outline-btn full" onClick={install}>Install / show instructions <ChevronRight size={15}/></button>{showInstallHelp&&<div className="install-instructions"><b>Android (Chrome)</b><p>Open this site in Chrome → menu ⋮ → Install app / Add to Home screen.</p><b>iPhone (Safari)</b><p>Open in Safari → Share → Add to Home Screen. Then open the installed app and tap Enable phone notifications.</p></div>}</div></div></>}
-   </div>
-  </main>
-  <nav className="mobile-tabs">{navItems.map(n=><button key={n.id} onClick={()=>setNav(n.id)} className={nav===n.id?'selected':''}><n.icon size={19}/><span>{n.label}</span></button>)}</nav>
-  {toast&&<div className="toast"><Check size={16}/>{toast}<button onClick={()=>setToast('')}><X size={15}/></button></div>}
- </div>;
+type BriefingResponse = {
+  briefing: {
+    id: string;
+    briefing_date: string;
+    generated_at: string;
+    notification_sent_at: string | null;
+    report: DailyBriefingReport;
+  } | null;
+  scanRuns: ScanRun[];
+  lastSuccessfulScan: ScanRun | null;
+  recentChanges: DateChangeRecord[];
+  schedule: {
+    timezone: string;
+    discoveryWindowIst: string;
+    briefingWindowIst: string;
+    nextDiscoveryRunAt: string;
+    nextBriefingRunAt: string;
+  };
+};
+
+type SettingsResponse = {
+  vapidPublicKey: string;
+  channels: {
+    web_push: boolean;
+    web_push_subscriptions: number;
+    email: boolean;
+    telegram: boolean;
+  };
+  integrations: {
+    supabase: boolean;
+    serper: boolean;
+    openai: boolean;
+    cronSecret: boolean;
+  };
+  candidateProfile: {
+    degree: string;
+    graduationYear: number;
+    institution: string;
+    locationPreference: string;
+    minFullTimeLpa: number;
+    minInternshipMonthlyInr: number;
+    interests: readonly string[];
+  };
+  updateTime: string;
+  discoveryTime: string;
+  notificationHistory: NotificationLogRecord[];
+  scanHistory: ScanRun[];
+};
+
+type ScanUiState = {
+  ok: boolean;
+  status: string;
+  sourcesScanned: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  failedSources: string[];
+  errors: string[];
+  ranAt: string;
+  pausedReason?: string;
+};
+
+const CATEGORY_LABELS: Record<Category, string> = {
+  government_job: 'Govt Jobs',
+  psu: 'PSUs & R&D',
+  pg_entrance: 'PG Entrance',
+  open_source: 'Open Source',
+  fellowship: 'Fellowships',
+  internship: 'Internships',
+  full_time: 'Full-Time',
+  scholarship: 'Scholarships',
+  research: 'Research',
+};
+
+const USER_STATUS_LABELS: Record<UserStatus, string> = {
+  not_reviewed: 'Not Reviewed',
+  interested: 'Interested',
+  applied: 'Applied',
+  not_interested: 'Not Interested',
+  completed: 'Completed',
+};
+
+function todayIstClient(): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 }
-function StatCard({icon,label,value,foot,tone}:{icon:ReactNode;label:string;value:number;foot:string;tone:string}){return <div className={`stat-card ${tone}`}><div className="stat-top"><span>{label}</span><div className="stat-icon">{icon}</div></div><div className="stat-number">{value.toString().padStart(2,'0')}</div><div className="stat-foot"><span className="mini-dot"/>{foot}</div></div>}
-function OpportunityRow({item,milestone,onArchive}:{item:Opportunity;milestone:{date:string|null;label:string};onArchive:(id:string)=>void}){return <div className="op-row"><div className="op-symbol">{categoryMeta[item.category].icon}</div><div className="op-main"><div className="op-title-line"><b>{item.title}</b><span className="verified-tag"><CheckCircle2 size={12}/>Verified</span></div><p>{item.organization||categoryMeta[item.category].label} <span>·</span> {milestone.label} {displayDate(milestone.date)}</p></div><div className="op-deadline"><b>{countdown(milestone.date!)}</b><small>{milestone.date}</small></div><a className="row-link" href={item.source_url} target="_blank" rel="noreferrer"><ExternalLink size={15}/></a><button className="row-archive" onClick={()=>onArchive(item.id)} title="Archive"><Archive size={15}/></button></div>}
-function OpportunityCard({item,onArchive}:{item:Opportunity;onArchive:(id:string)=>void}){const m=nextMilestone(item);return <article className="op-card"><div className="op-card-top"><span className="category-badge">{categoryMeta[item.category].icon} {categoryMeta[item.category].label}</span><span className={item.dates_verified?'verified-tag':'pending-tag'}>{item.dates_verified?<CheckCircle2 size={12}/>:<Clock3 size={12}/>}{item.dates_verified?'Dates verified':'Dates awaited'}</span></div><h3>{item.title}</h3><p>{item.summary||item.organization||'Official opportunity notice'}</p>{item.eligibility_summary&&<div className="eligibility"><b>Eligibility</b><span>{item.eligibility_summary}</span></div>}<div className="date-chips">{item.application_deadline&&<span><Clock3 size={13}/>Apply by {displayDate(item.application_deadline)}</span>}{item.exam_date&&<span><GraduationCap size={13}/>Exam {displayDate(item.exam_date)}</span>}{item.application_open_date&&<span><ArrowUpRight size={13}/>Opens {displayDate(item.application_open_date)}</span>}</div><div className="op-card-foot"><span><ShieldCheck size={13}/> {item.source_domain}</span><div><a href={item.source_url} target="_blank" rel="noreferrer">Official notice <ExternalLink size={13}/></a><button onClick={()=>onArchive(item.id)} title="Archive"><Archive size={14}/></button></div></div></article>}
-function Rule({color,time,cadence:freq}:{color:string;time:string;cadence:string}){return <div className="rule-row"><span className={`rule-dot ${color}`}/><b>{time}</b><span>{freq}</span></div>}
-function Channel({icon,name,description,ready,active,action,actionLabel}:{icon:ReactNode;name:string;description:string;ready:boolean;active?:boolean;action?:()=>void;actionLabel?:string}){return <div className="channel-row"><div className="channel-icon">{icon}</div><div className="channel-copy"><b>{name}</b><p>{description}</p></div><div className="channel-state"><span className={ready?'state-ready':'state-missing'}>{active?'Active':ready?'Configured':'Setup needed'}</span>{action&&<button onClick={action}>{actionLabel}</button>}</div></div>}
-function Empty({icon,title,text}:{icon:ReactNode;title:string;text:string}){return <div className="empty-state"><div>{icon}</div><b>{title}</b><p>{text}</p></div>}
-function Loading(){return <div className="loading-state"><span className="loader"/>Loading your tracker…</div>}
-function ScanStatusPanel({report,lastSuccessfulScanAt,onDismiss}:{report:ScanReport|null;lastSuccessfulScanAt:string|null;onDismiss:()=>void}){
- if(!report){
-  return <div className="scan-strip"><span><Clock3 size={14}/> Last successful scan: <b>{displayDateTime(lastSuccessfulScanAt)}</b></span></div>;
- }
- const badgeLabel=report.status==='running'?'Scanning…':report.status==='success'?'Completed':report.status==='partial'?'Completed with errors':'Failed';
- return <section className={`panel scan-panel scan-${report.status}`} aria-live="polite">
-  <div className="scan-head">
-   <div className="scan-title">
-    {report.status==='running'?<RefreshCw size={17} className="spin"/>:report.status==='success'?<CheckCircle2 size={17}/>:<AlertTriangle size={17}/>}
-    <div>
-     <b>{report.message||'Official source scan'}</b>
-     <small>Last successful scan: {displayDateTime(lastSuccessfulScanAt)}{report.completedAt?` · This run: ${displayDateTime(report.completedAt)}`:''}</small>
+
+function dayDeltaClient(isoDate: string, refIso: string): number {
+  return Math.round((Date.parse(`${isoDate}T00:00:00Z`) - Date.parse(`${refIso}T00:00:00Z`)) / 86400000);
+}
+
+function nearestDateForOpp(opp: Opportunity, today: string): { label: string; date: string; days: number } | null {
+  const candidates = [
+    { label: 'Deadline', date: opp.application_deadline },
+    { label: 'Exam', date: opp.exam_date },
+    { label: 'Opens', date: opp.application_open_date },
+    { label: 'Starts', date: opp.programme_start_date },
+    { label: 'Result', date: opp.result_date },
+  ].filter((c): c is { label: string; date: string } => Boolean(c.date) && c.date! >= today);
+  candidates.sort((a, b) => a.date.localeCompare(b.date));
+  const first = candidates[0];
+  if (!first) return null;
+  return { ...first, days: dayDeltaClient(first.date, today) };
+}
+
+function fmtIst(iso: string | null | undefined): string {
+  if (!iso) return 'Never';
+  try {
+    return (
+      new Date(iso).toLocaleString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      }) + ' IST'
+    );
+  } catch {
+    return iso;
+  }
+}
+
+function base64UrlToUint8Array(base64Url: string): ArrayBuffer {
+  const pad = '='.repeat((4 - (base64Url.length % 4)) % 4);
+  const b64 = (base64Url + pad).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(b64);
+  const arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+  return arr.buffer;
+}
+
+export default function Dashboard() {
+  const [tab, setTab] = useState<TabKey>('overview');
+  const [personalizedTab, setPersonalizedTab] = useState<PersonalizedKey>('ece');
+  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
+  const [briefingData, setBriefingData] = useState<BriefingResponse | null>(null);
+  const [settingsData, setSettingsData] = useState<SettingsResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Scan controls
+  const [scanning, setScanning] = useState(false);
+  const [scanProgress, setScanProgress] = useState<string | null>(null);
+  const [lastScanResult, setLastScanResult] = useState<ScanUiState | null>(null);
+  const [refreshingBriefing, setRefreshingBriefing] = useState(false);
+  const [importingCatalog, setImportingCatalog] = useState(false);
+
+  // Filters & sorting (default: nearest actionable date)
+  const [searchQuery, setSearchQuery] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState<'all' | Category>('all');
+  const [verificationFilter, setVerificationFilter] = useState<'all' | VerificationStatus>('all');
+  const [userStatusFilter, setUserStatusFilter] = useState<'all' | UserStatus>('all');
+  const [fitOnly, setFitOnly] = useState(false);
+  const [sortBy, setSortBy] = useState<'nearest' | 'deadline' | 'exam' | 'title'>('nearest');
+  const [savingId, setSavingId] = useState<string | null>(null);
+
+  // PWA & Web Push state
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalone, setIsStandalone] = useState(false);
+  const [showInstallHelp, setShowInstallHelp] = useState(false);
+  const [isIos, setIsIos] = useState(false);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [swRegistration, setSwRegistration] = useState<ServiceWorkerRegistration | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  }, []);
+
+  const loadAll = useCallback(async () => {
+    setBackendError(null);
+    try {
+      const [oppRes, briefRes, setRes] = await Promise.all([
+        fetch('/api/opportunities', { cache: 'no-store' }),
+        fetch('/api/briefing', { cache: 'no-store' }),
+        fetch('/api/settings', { cache: 'no-store' }),
+      ]);
+
+      const [oppJson, briefJson, setJson] = await Promise.all([
+        oppRes.json(),
+        briefRes.json(),
+        setRes.json(),
+      ]);
+
+      if (!oppRes.ok) throw new Error(oppJson.error || `Opportunities error (${oppRes.status})`);
+      if (!briefRes.ok) throw new Error(briefJson.error || `Briefing error (${briefRes.status})`);
+      if (!setRes.ok) throw new Error(setJson.error || `Settings error (${setRes.status})`);
+
+      setOpportunities(oppJson.opportunities || []);
+      setBriefingData(briefJson);
+      setSettingsData(setJson);
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const t = params.get('tab');
+      if (t === 'overview' || t === 'opportunities' || t === 'timeline' || t === 'settings') {
+        setTab(t);
+      }
+
+      const standaloneCheck =
+        window.matchMedia('(display-mode: standalone)').matches ||
+        Boolean((window.navigator as { standalone?: boolean }).standalone);
+      setIsStandalone(standaloneCheck);
+      setIsIos(/iphone|ipad|ipod/i.test(window.navigator.userAgent));
+
+      const onBeforeInstall = (event: Event) => {
+        event.preventDefault();
+        setDeferredInstallPrompt(event as BeforeInstallPromptEvent);
+      };
+      const onInstalled = () => {
+        setIsStandalone(true);
+        setDeferredInstallPrompt(null);
+        showToast('OpportunityOS installed as a standalone app.');
+      };
+      window.addEventListener('beforeinstallprompt', onBeforeInstall);
+      window.addEventListener('appinstalled', onInstalled);
+
+      if ('serviceWorker' in window.navigator) {
+        window.navigator.serviceWorker
+          .register('/sw.js', { scope: '/' })
+          .then((reg) => {
+            setSwRegistration(reg);
+            if (reg.waiting) {
+              reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+            }
+          })
+          .catch(() => {
+            // Non-blocking in unsupported environments
+          });
+      }
+
+      loadAll();
+      return () => {
+        window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+        window.removeEventListener('appinstalled', onInstalled);
+      };
+    }
+    loadAll();
+  }, [loadAll, showToast]);
+
+  const today = useMemo(() => todayIstClient(), []);
+
+  async function handleInstallClick() {
+    if (isStandalone) {
+      showToast('OpportunityOS is already running in installed standalone mode.');
+      return;
+    }
+    if (deferredInstallPrompt) {
+      try {
+        await deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice.outcome === 'accepted') {
+          setDeferredInstallPrompt(null);
+          showToast('Installation accepted. Launch OpportunityOS from your home screen or app drawer.');
+        } else {
+          setShowInstallHelp(true);
+        }
+      } catch {
+        setShowInstallHelp(true);
+      }
+      return;
+    }
+    setShowInstallHelp((prev) => !prev);
+  }
+
+  async function handleEnablePush() {
+    if (typeof window === 'undefined' || !('Notification' in window) || !('PushManager' in window)) {
+      setBackendError('Web Push is not supported in this browser. On iPhone, add OpportunityOS to Home Screen (iOS 16.4+) first.');
+      return;
+    }
+    if (!settingsData?.vapidPublicKey) {
+      setBackendError('NEXT_PUBLIC_VAPID_PUBLIC_KEY is not configured on the server.');
+      return;
+    }
+
+    setPushBusy(true);
+    setBackendError(null);
+    try {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        throw new Error(`Notification permission was ${permission}. Enable notifications in browser/OS settings.`);
+      }
+
+      const reg = swRegistration || (await window.navigator.serviceWorker.ready);
+      const subscription = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: base64UrlToUint8Array(settingsData.vapidPublicKey),
+      });
+
+      const res = await fetch('/api/push/subscribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(subscription.toJSON()),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Failed to save push subscription (${res.status})`);
+
+      showToast('Phone/browser Web Push notifications activated.');
+      await loadAll();
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setPushBusy(false);
+    }
+  }
+
+  async function handleRunScan() {
+    if (scanning) return;
+    setScanning(true);
+    setBackendError(null);
+    setScanProgress('Acquiring lock, checking official sites, recalculating reminders, refreshing briefing...');
+
+    try {
+      const res = await fetch('/api/scan', { method: 'POST' });
+      const json = await res.json();
+
+      if (res.status === 409) {
+        setBackendError(json.error || 'A scan is already running. Please wait for it to finish.');
+        return;
+      }
+
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `Scan failed (${res.status})`);
+      }
+
+      const d = json.discovery;
+      setLastScanResult({
+        ok: true,
+        status: d.status,
+        sourcesScanned: d.sourcesScanned ?? 0,
+        added: d.added ?? 0,
+        updated: d.updated ?? 0,
+        skipped: d.skipped ?? 0,
+        failedSources: d.failedSources || [],
+        errors: d.errors || [],
+        pausedReason: d.pausedReason,
+        ranAt: json.scanRun?.completed_at || new Date().toISOString(),
+      });
+
+      await loadAll();
+      showToast(
+        d.pausedReason
+          ? 'Official site refresh, reminders & briefing completed (web search key missing).'
+          : `Scan completed: ${d.added} new, ${d.updated} updated, ${d.sourcesScanned} sources checked.`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setBackendError(`Scan error: ${msg}`);
+      setLastScanResult({
+        ok: false,
+        status: 'failed',
+        sourcesScanned: 0,
+        added: 0,
+        updated: 0,
+        skipped: 0,
+        failedSources: [],
+        errors: [msg],
+        ranAt: new Date().toISOString(),
+      });
+    } finally {
+      setScanning(false);
+      setScanProgress(null);
+    }
+  }
+
+  async function handleRefreshBriefing(notify = false) {
+    setRefreshingBriefing(true);
+    setBackendError(null);
+    try {
+      const res = await fetch('/api/briefing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ notify }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Briefing refresh failed (${res.status})`);
+      await loadAll();
+      showToast(notify ? 'Daily briefing regenerated and notifications attempted.' : 'Daily briefing refreshed.');
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRefreshingBriefing(false);
+    }
+  }
+
+  async function handleTestNotification(type: 'general' | 'briefing') {
+    setBackendError(null);
+    try {
+      const res = await fetch('/api/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Test notification failed (${res.status})`);
+      showToast('Test notification dispatched to configured channels.');
+      await loadAll();
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleReimportResearch() {
+    setImportingCatalog(true);
+    setBackendError(null);
+    try {
+      const res = await fetch('/api/import', { method: 'POST' });
+      const json = await res.json();
+      if (!res.ok || !json.ok) throw new Error(json.error || `Import failed (${res.status})`);
+      await loadAll();
+      showToast(
+        `Research catalog synced: ${json.summary.imported} imported, ${json.summary.updated} updated, ${json.summary.skipped} skipped.`
+      );
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setImportingCatalog(false);
+    }
+  }
+
+  async function handleStatusUpdate(oppId: string, patch: { user_status?: UserStatus; archived?: boolean }) {
+    setSavingId(oppId);
+    setBackendError(null);
+    try {
+      const res = await fetch(`/api/opportunities/${oppId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || `Update failed (${res.status})`);
+      setOpportunities((prev) =>
+        patch.archived
+          ? prev.filter((item) => item.id !== oppId)
+          : prev.map((item) => (item.id === oppId ? json.opportunity : item))
+      );
+      showToast('Status updated and reminders recalculated.');
+    } catch (err) {
+      setBackendError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingId(null);
+    }
+  }
+
+  async function handleSignOut() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login';
+  }
+
+  const metrics = useMemo(() => {
+    const active = opportunities.filter((o) => !o.archived);
+    const eligible = active.filter((o) => o.profile_fit_verified && !o.physical_test_required);
+    const openNow = active.filter(
+      (o) =>
+        o.verification_status !== 'closed' &&
+        Boolean(o.application_deadline) &&
+        o.application_deadline! >= today &&
+        (!o.application_open_date || o.application_open_date <= today)
+    );
+    const deadlines15d = active.filter(
+      (o) =>
+        o.verification_status !== 'closed' &&
+        o.application_deadline &&
+        dayDeltaClient(o.application_deadline, today) >= 0 &&
+        dayDeltaClient(o.application_deadline, today) <= 15
+    );
+    const exams30d = active.filter(
+      (o) =>
+        o.exam_date &&
+        dayDeltaClient(o.exam_date, today) >= 0 &&
+        dayDeltaClient(o.exam_date, today) <= 30
+    );
+    const verifiedCount = active.filter((o) => o.verification_status === 'verified').length;
+    const tentativeCount = active.filter((o) => o.verification_status === 'tentative').length;
+    return {
+      total: active.length,
+      eligible: eligible.length,
+      openNow: openNow.length,
+      deadlines15d: deadlines15d.length,
+      exams30d: exams30d.length,
+      verifiedCount,
+      tentativeCount,
+      recentChanges: briefingData?.recentChanges.length || 0,
+    };
+  }, [opportunities, briefingData, today]);
+
+  const filteredOpportunities = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = opportunities.filter((o) => {
+      if (categoryFilter !== 'all' && o.category !== categoryFilter) return false;
+      if (verificationFilter !== 'all' && o.verification_status !== verificationFilter) return false;
+      if (userStatusFilter !== 'all' && o.user_status !== userStatusFilter) return false;
+      if (fitOnly && (!o.profile_fit_verified || o.physical_test_required)) return false;
+      if (q) {
+        const hay = [
+          o.title,
+          o.organization,
+          o.subcategory,
+          o.branch_eligibility,
+          o.eligibility_criteria,
+          o.summary,
+          o.date_notes,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    list.sort((a, b) => {
+      if (sortBy === 'title') return a.title.localeCompare(b.title);
+      if (sortBy === 'deadline') {
+        const da = a.application_deadline && a.application_deadline >= today ? a.application_deadline : '9999-12-31';
+        const db = b.application_deadline && b.application_deadline >= today ? b.application_deadline : '9999-12-31';
+        return da.localeCompare(db) || a.title.localeCompare(b.title);
+      }
+      if (sortBy === 'exam') {
+        const ea = a.exam_date && a.exam_date >= today ? a.exam_date : '9999-12-31';
+        const eb = b.exam_date && b.exam_date >= today ? b.exam_date : '9999-12-31';
+        return ea.localeCompare(eb) || a.title.localeCompare(b.title);
+      }
+      const na = nearestDateForOpp(a, today)?.date || '9999-12-31';
+      const nb = nearestDateForOpp(b, today)?.date || '9999-12-31';
+      return na.localeCompare(nb) || a.title.localeCompare(b.title);
+    });
+
+    return list;
+  }, [opportunities, searchQuery, categoryFilter, verificationFilter, userStatusFilter, fitOnly, sortBy, today]);
+
+  const timelineEvents = useMemo(() => {
+    const events: Array<{
+      id: string;
+      oppId: string;
+      title: string;
+      org: string | null;
+      type: string;
+      date: string;
+      days: number;
+      status: VerificationStatus;
+      url: string;
+    }> = [];
+
+    for (const opp of opportunities) {
+      if (opp.user_status === 'not_interested') continue;
+      const pairs: Array<[string, string | null]> = [
+        ['Applications Open', opp.application_open_date],
+        ['Application Deadline', opp.application_deadline],
+        ['Examination Date', opp.exam_date],
+        ['Result Date', opp.result_date],
+        ['Programme Starts', opp.programme_start_date],
+      ];
+      for (const [label, dt] of pairs) {
+        if (!dt || dt < today) continue;
+        events.push({
+          id: `${opp.id}-${label}-${dt}`,
+          oppId: opp.id,
+          title: opp.title,
+          org: opp.organization,
+          type: label,
+          date: dt,
+          days: dayDeltaClient(dt, today),
+          status: opp.verification_status,
+          url: opp.official_application_url || opp.source_url,
+        });
+      }
+    }
+
+    events.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title));
+    return events;
+  }, [opportunities, today]);
+
+  const report = briefingData?.briefing?.report || null;
+
+  return (
+    <div className="ops-shell-wrap">
+      <header className="ops-topbar">
+        <div className="ops-brand">
+          <img src="/icon.svg" alt="OpportunityOS" width={36} height={36} style={{ borderRadius: 10 }} />
+          <div>
+            <div className="ops-brand-title">
+              Opportunity<span>OS</span>
+            </div>
+            <div className="ops-small-meta" style={{ marginBottom: 0 }}>
+              SRM IST · B.Tech ECE 2027 · Autonomous 07:00 / 08:00 IST Monitor
+            </div>
+          </div>
+        </div>
+
+        <div className="ops-topbar-actions">
+          <button
+            type="button"
+            onClick={handleInstallClick}
+            className="ops-btn-secondary"
+            aria-label="Install OpportunityOS App"
+          >
+            <Download size={15} />
+            {isStandalone ? 'App Installed' : 'Install OpportunityOS App'}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRunScan}
+            disabled={scanning}
+            className="ops-btn-primary"
+          >
+            <RefreshCw size={15} className={scanning ? 'spin' : ''} />
+            {scanning ? 'Scanning...' : 'Run a scan'}
+          </button>
+
+          <button type="button" onClick={handleSignOut} className="ops-btn-ghost">
+            <LogOut size={15} />
+            Sign out
+          </button>
+        </div>
+      </header>
+
+      {showInstallHelp && (
+        <div className="ops-panel" style={{ marginBottom: 14, borderColor: 'rgba(114, 224, 197, 0.45)' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+            <strong>
+              <Smartphone size={15} style={{ verticalAlign: 'text-bottom', marginRight: 6 }} />
+              Install OpportunityOS App on Your Phone
+            </strong>
+            <button type="button" onClick={() => setShowInstallHelp(false)} className="ops-btn-ghost">
+              Close
+            </button>
+          </div>
+          <p className="ops-muted" style={{ marginTop: 8, marginBottom: 8 }}>
+            OpportunityOS is an installable Web App (PWA) with standalone mode, offline fallback, and Web Push support
+            (not a standalone Android APK package).
+          </p>
+          {isIos ? (
+            <ol className="ops-list-clean">
+              <li>1. Open this site in <strong>Safari</strong> on iPhone/iPad (iOS 16.4+ for Web Push).</li>
+              <li>
+                2. Tap the <strong>Share</strong> icon in Safari toolbar and select <strong>Add to Home Screen</strong>.
+              </li>
+              <li>3. Launch OpportunityOS from your Home Screen icon, then go to Settings → Enable Web Push.</li>
+            </ol>
+          ) : (
+            <ol className="ops-list-clean">
+              <li>
+                1. In <strong>Android Chrome</strong>, tap <strong>⋮ Menu → Install app</strong> (or{' '}
+                <strong>Add to Home screen → Install</strong>).
+              </li>
+              <li>2. Confirm installation to add OpportunityOS to your home screen & app drawer in standalone mode.</li>
+              <li>3. Open Settings → Enable Web Push notifications on your phone.</li>
+            </ol>
+          )}
+        </div>
+      )}
+
+      {toast && (
+        <div className="ops-toast-inline" style={{ marginBottom: 14 }}>
+          {toast}
+        </div>
+      )}
+
+      {scanProgress && (
+        <div className="ops-progress-strip">
+          <RefreshCw size={16} />
+          <span>{scanProgress}</span>
+        </div>
+      )}
+
+      {backendError && (
+        <div className="ops-error-box" style={{ marginBottom: 14 }}>
+          <strong>Backend / Discovery Notice:</strong> {backendError}
+        </div>
+      )}
+
+      {lastScanResult && (
+        <div className="ops-panel" style={{ marginBottom: 16 }}>
+          <div className="ops-detail-topbar" style={{ marginBottom: 10 }}>
+            <strong>Latest Scan Summary ({lastScanResult.status.toUpperCase()})</strong>
+            <span className="ops-muted">Completed: {fmtIst(lastScanResult.ranAt)}</span>
+          </div>
+          <div className="ops-meta-row">
+            <span className="ops-chip">Sources scanned: {lastScanResult.sourcesScanned}</span>
+            <span className="ops-chip ops-chip-fit">New discovered: {lastScanResult.added}</span>
+            <span className="ops-chip">Updated: {lastScanResult.updated}</span>
+            <span className="ops-chip">Duplicates skipped: {lastScanResult.skipped}</span>
+            <span className="ops-chip">Failed sources: {lastScanResult.failedSources.length}</span>
+          </div>
+          {lastScanResult.pausedReason && (
+            <div className="ops-note-box" style={{ marginTop: 8 }}>
+              {lastScanResult.pausedReason}
+            </div>
+          )}
+          {lastScanResult.failedSources.length > 0 && (
+            <div className="ops-note-box" style={{ marginTop: 8 }}>
+              <strong>Unreachable / Failed URLs ({lastScanResult.failedSources.length}):</strong>{' '}
+              {lastScanResult.failedSources.slice(0, 6).join(' · ')}
+            </div>
+          )}
+        </div>
+      )}
+
+      <nav className="ops-nav-tabs" aria-label="Dashboard sections">
+        <button
+          type="button"
+          className={`ops-tab-btn ${tab === 'overview' ? 'active' : ''}`}
+          onClick={() => setTab('overview')}
+        >
+          <LayoutDashboard size={15} /> Overview & Morning Briefing
+        </button>
+        <button
+          type="button"
+          className={`ops-tab-btn ${tab === 'opportunities' ? 'active' : ''}`}
+          onClick={() => setTab('opportunities')}
+        >
+          <Compass size={15} /> Opportunities ({opportunities.length})
+        </button>
+        <button
+          type="button"
+          className={`ops-tab-btn ${tab === 'timeline' ? 'active' : ''}`}
+          onClick={() => setTab('timeline')}
+        >
+          <Calendar size={15} /> Calendar & Timeline ({timelineEvents.length})
+        </button>
+        <button
+          type="button"
+          className={`ops-tab-btn ${tab === 'settings' ? 'active' : ''}`}
+          onClick={() => setTab('settings')}
+        >
+          <SettingsIcon size={15} /> Notifications, PWA & Scan Logs
+        </button>
+      </nav>
+
+      {loading ? (
+        <div className="ops-panel">Loading OpportunityOS command center...</div>
+      ) : (
+        <>
+          {tab === 'overview' && (
+            <>
+              <div className="ops-kpi-grid">
+                <div className="ops-kpi-card">
+                  <div className="ops-kpi-label">Total Tracked / ECE Eligible</div>
+                  <div className="ops-kpi-value">
+                    {metrics.total} <span style={{ fontSize: 16, color: '#72e0c5' }}>/ {metrics.eligible}</span>
+                  </div>
+                  <div className="ops-kpi-sub">All India & Remote · No physical test</div>
+                </div>
+                <div className="ops-kpi-card">
+                  <div className="ops-kpi-label">Applications Open Now</div>
+                  <div className="ops-kpi-value">{metrics.openNow}</div>
+                  <div className="ops-kpi-sub">{metrics.deadlines15d} deadlines within 15 days</div>
+                </div>
+                <div className="ops-kpi-card">
+                  <div className="ops-kpi-label">Upcoming Exams (30d)</div>
+                  <div className="ops-kpi-value">{metrics.exams30d}</div>
+                  <div className="ops-kpi-sub">Independent exam reminders active</div>
+                </div>
+                <div className="ops-kpi-card">
+                  <div className="ops-kpi-label">Verified vs Tentative</div>
+                  <div className="ops-kpi-value">
+                    {metrics.verifiedCount} <span style={{ fontSize: 16, color: '#fcd34d' }}>/ {metrics.tentativeCount}</span>
+                  </div>
+                  <div className="ops-kpi-sub">Primary-source checked · {metrics.recentChanges} date updates</div>
+                </div>
+              </div>
+
+              <section id="daily-briefing" className="briefing-card" aria-label="Daily Opportunity Briefing">
+                <div className="briefing-header">
+                  <div>
+                    <div className="briefing-kicker">
+                      Autonomous 08:00 AM IST Personal Briefing · {report?.briefingDate || today}
+                    </div>
+                    <h2 className="briefing-title">GOOD MORNING – YOUR DAILY OPPORTUNITY BRIEFING</h2>
+                    <div className="briefing-meta">
+                      <span>Generated: {fmtIst(briefingData?.briefing?.generated_at)}</span>
+                      <span>
+                        Last successful scan:{' '}
+                        {fmtIst(briefingData?.lastSuccessfulScan?.completed_at || report?.scanHealth.lastSuccessfulScanAt)}
+                      </span>
+                      <span>
+                        Next Discovery: {fmtIst(briefingData?.schedule.nextDiscoveryRunAt)} · Next Briefing:{' '}
+                        {fmtIst(briefingData?.schedule.nextBriefingRunAt)}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="ops-topbar-actions">
+                    <button
+                      type="button"
+                      className="ops-btn-secondary"
+                      disabled={refreshingBriefing}
+                      onClick={() => handleRefreshBriefing(false)}
+                    >
+                      <Sparkles size={14} /> {refreshingBriefing ? 'Refreshing...' : 'Refresh Briefing'}
+                    </button>
+                  </div>
+                </div>
+
+                {report && (
+                  <div className="briefing-sections">
+                    {/* G. Today's Action Plan */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>G. Today&apos;s Action Plan</span>
+                        <span className="ops-chip ops-chip-fit">{report.todaysActionPlan.length} priority</span>
+                      </h3>
+                      <ul className="briefing-item-list">
+                        {report.todaysActionPlan.map((step) => (
+                          <li key={`${step.rank}-${step.action}`}>
+                            <div className="briefing-item-top">
+                              {step.opportunityId ? (
+                                <Link href={`/opportunities/${step.opportunityId}`}>
+                                  {step.rank}. {step.action}
+                                </Link>
+                              ) : (
+                                <strong>
+                                  {step.rank}. {step.action}
+                                </strong>
+                              )}
+                              <span
+                                className={`ops-badge ${
+                                  step.urgency === 'urgent'
+                                    ? 'ops-badge-needs_review'
+                                    : step.urgency === 'high'
+                                      ? 'ops-badge-tentative'
+                                      : 'ops-badge-awaiting_notification'
+                                }`}
+                              >
+                                {step.urgency}
+                              </span>
+                            </div>
+                            <div className="briefing-meta">{step.detail}</div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {/* A. New Opportunities */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>A. New Opportunities (Last 24h)</span>
+                        <span className="ops-chip">{report.newOpportunities.count} new</span>
+                      </h3>
+                      {report.newOpportunities.count === 0 ? (
+                        <p className="ops-muted" style={{ lineHeight: 1.55 }}>
+                          {report.newOpportunities.emptyMessage ||
+                            'No new eligible opportunities discovered in the last 24 hours. Your existing deadlines and upcoming examinations are still being monitored.'}
+                        </p>
+                      ) : (
+                        <ul className="briefing-item-list">
+                          {report.newOpportunities.items.map((item) => (
+                            <li key={item.id}>
+                              <div className="briefing-item-top">
+                                <Link href={`/opportunities/${item.id}`}>{item.title}</Link>
+                                <a
+                                  href={item.official_application_url || item.source_url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="ops-chip ops-chip-fit"
+                                >
+                                  Apply <ExternalLink size={11} />
+                                </a>
+                              </div>
+                              <div className="briefing-meta">
+                                <span>{item.organization}</span>
+                                <span>Opens: {item.application_open_date || 'TBA'}</span>
+                                <span>Closes: {item.application_deadline || 'TBA'}</span>
+                                <span>{item.branch_eligibility || 'Check branch'}</span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+
+                    {/* B. Deadline Alerts */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>B. Deadline Alerts</span>
+                        <span className="ops-chip">
+                          {report.deadlineAlerts.closingToday.length +
+                            report.deadlineAlerts.closingIn3Days.length +
+                            report.deadlineAlerts.closingIn7Days.length +
+                            report.deadlineAlerts.closingIn15Days.length}{' '}
+                          upcoming
+                        </span>
+                      </h3>
+                      {[
+                        { label: 'Closing Today', list: report.deadlineAlerts.closingToday },
+                        { label: 'Closing in 1–3 Days', list: report.deadlineAlerts.closingIn3Days },
+                        { label: 'Closing in 4–7 Days', list: report.deadlineAlerts.closingIn7Days },
+                        { label: 'Closing in 8–15 Days', list: report.deadlineAlerts.closingIn15Days },
+                      ].map((group) => (
+                        <div key={group.label} style={{ marginBottom: 10 }}>
+                          <div className="ops-small-meta" style={{ fontWeight: 700, color: '#cbd5e1' }}>
+                            {group.label} ({group.list.length})
+                          </div>
+                          {group.list.length > 0 && (
+                            <ul className="briefing-item-list">
+                              {group.list.map((item) => (
+                                <li key={item.id}>
+                                  <div className="briefing-item-top">
+                                    <Link href={`/opportunities/${item.id}`}>{item.title}</Link>
+                                    <span className="ops-chip">{item.application_deadline}</span>
+                                  </div>
+                                  <div className="briefing-meta">
+                                    <span>{item.organization}</span>
+                                    <span>{item.days_left === 0 ? 'Closes today' : `${item.days_left}d left`}</span>
+                                    <a
+                                      href={item.official_application_url || item.source_url}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                    >
+                                      Portal
+                                    </a>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* C. Upcoming Examinations */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>C. Upcoming Examinations</span>
+                        <span className="ops-chip">
+                          {report.upcomingExams.in7Days.length +
+                            report.upcomingExams.in15Days.length +
+                            report.upcomingExams.in30Days.length}{' '}
+                          scheduled
+                        </span>
+                      </h3>
+                      {[
+                        { label: 'Next 7 Days', list: report.upcomingExams.in7Days },
+                        { label: '8–15 Days', list: report.upcomingExams.in15Days },
+                        { label: '16–30 Days', list: report.upcomingExams.in30Days },
+                      ].map((bucket) => (
+                        <div key={bucket.label} style={{ marginBottom: 10 }}>
+                          <div className="ops-small-meta" style={{ fontWeight: 700, color: '#cbd5e1' }}>
+                            {bucket.label} ({bucket.list.length})
+                          </div>
+                          {bucket.list.length > 0 && (
+                            <ul className="briefing-item-list">
+                              {bucket.list.map((item) => (
+                                <li key={item.id}>
+                                  <div className="briefing-item-top">
+                                    <Link href={`/opportunities/${item.id}`}>{item.title}</Link>
+                                    <span className="ops-chip">{item.exam_date}</span>
+                                  </div>
+                                  <div className="briefing-meta">
+                                    <span>{item.organization}</span>
+                                    <span>{item.days_left}d away</span>
+                                    <span className={`ops-badge ops-badge-${item.verification_status}`}>
+                                      {item.verification_status}
+                                    </span>
+                                  </div>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* D. Date Changes & F. Scan Health */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>D. Date Changes & F. Scan Health</span>
+                        <span className="ops-chip">{report.dateChanges.length} changes</span>
+                      </h3>
+                      {report.dateChanges.length === 0 ? (
+                        <p className="ops-muted" style={{ marginBottom: 12 }}>
+                          No official date revisions detected since last verified import.
+                        </p>
+                      ) : (
+                        <ul className="briefing-item-list" style={{ marginBottom: 12 }}>
+                          {report.dateChanges.map((dc) => (
+                            <li key={dc.id}>
+                              <div className="briefing-item-top">
+                                <strong>{dc.opportunity_title || 'Tracked Notification'}</strong>
+                                <a href={dc.source_url} target="_blank" rel="noopener noreferrer">
+                                  Source
+                                </a>
+                              </div>
+                              <div className="briefing-meta">
+                                <span>Old: {JSON.stringify(dc.old_dates)}</span>
+                                <span>New: {JSON.stringify(dc.new_dates)}</span>
+                                <span>Checked: {fmtIst(dc.changed_at)}</span>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+
+                      <div className="ops-note-box">
+                        <div>
+                          <strong>Scan Health:</strong> Status {report.scanHealth.lastRunStatus || 'initial'} · Checked{' '}
+                          {report.scanHealth.totalSourcesChecked} sources · {report.scanHealth.newlyDiscovered} added ·{' '}
+                          {report.scanHealth.recordsUpdated} updated · {report.scanHealth.duplicatesSkipped} skipped ·{' '}
+                          {report.scanHealth.failedWebsites.length} failed ·{' '}
+                          {report.scanHealth.awaitingVerificationCount} awaiting official notice.
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* E. Personalized Opportunities */}
+                    <div className="briefing-box">
+                      <h3>
+                        <span>E. Personalized For Your 2027 ECE Profile</span>
+                      </h3>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                        {(
+                          [
+                            ['ece', 'ECE Match'],
+                            ['batch2027', '2027 Batch'],
+                            ['comp', '₹10L / ₹15k+'],
+                            ['remote', 'Remote / OSS'],
+                            ['research', 'Research'],
+                          ] as Array<[PersonalizedKey, string]>
+                        ).map(([k, lbl]) => (
+                          <button
+                            key={k}
+                            type="button"
+                            className={`ops-btn-status ${personalizedTab === k ? 'active' : ''}`}
+                            onClick={() => setPersonalizedTab(k)}
+                          >
+                            {lbl}
+                          </button>
+                        ))}
+                      </div>
+                      <ul className="briefing-item-list">
+                        {(personalizedTab === 'ece'
+                          ? report.personalizedOpportunities.eceMatches
+                          : personalizedTab === 'batch2027'
+                            ? report.personalizedOpportunities.batch2027Matches
+                            : personalizedTab === 'comp'
+                              ? report.personalizedOpportunities.compensationMatches
+                              : personalizedTab === 'remote'
+                                ? report.personalizedOpportunities.remoteMatches
+                                : report.personalizedOpportunities.researchMatches
+                        ).map((item) => (
+                          <li key={item.id}>
+                            <div className="briefing-item-top">
+                              <Link href={`/opportunities/${item.id}`}>{item.title}</Link>
+                              <span className="ops-chip">
+                                {item.application_deadline || item.exam_date || item.application_open_date || 'Monitored'}
+                              </span>
+                            </div>
+                            <div className="briefing-meta">
+                              <span>{item.organization}</span>
+                              {item.compensation && <span>{item.compensation}</span>}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                )}
+              </section>
+            </>
+          )}
+
+          {tab === 'opportunities' && (
+            <section>
+              <div className="ops-panel" style={{ marginBottom: 14 }}>
+                <div className="ops-toolbar">
+                  <input
+                    className="ops-input"
+                    type="search"
+                    placeholder="Search title, org, GATE, BARC, GSoC, ECE, Tamil Nadu..."
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                  />
+                  <select
+                    className="ops-select"
+                    aria-label="Filter by category"
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value as 'all' | Category)}
+                  >
+                    <option value="all">All Categories</option>
+                    {CATEGORIES.map((c) => (
+                      <option key={c} value={c}>
+                        {CATEGORY_LABELS[c]}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="ops-select"
+                    aria-label="Filter by verification status"
+                    value={verificationFilter}
+                    onChange={(e) => setVerificationFilter(e.target.value as 'all' | VerificationStatus)}
+                  >
+                    <option value="all">All Verification Statuses</option>
+                    {VERIFICATION_STATUSES.map((v) => (
+                      <option key={v} value={v}>
+                        {v.replace(/_/g, ' ')}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="ops-select"
+                    aria-label="Filter by user tracking status"
+                    value={userStatusFilter}
+                    onChange={(e) => setUserStatusFilter(e.target.value as 'all' | UserStatus)}
+                  >
+                    <option value="all">All Tracking Statuses</option>
+                    {USER_STATUSES.map((u) => (
+                      <option key={u} value={u}>
+                        {USER_STATUS_LABELS[u]}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    className="ops-select"
+                    aria-label="Sort opportunities"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as 'nearest' | 'deadline' | 'exam' | 'title')}
+                  >
+                    <option value="nearest">Sort: Nearest Actionable Date</option>
+                    <option value="deadline">Sort: Application Deadline</option>
+                    <option value="exam">Sort: Exam Date</option>
+                    <option value="title">Sort: Alphabetical</option>
+                  </select>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontSize: 13, color: '#cbd5e1', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={fitOnly} onChange={(e) => setFitOnly(e.target.checked)} />
+                    Only show 2027 B.Tech ECE Profile Matches (excludes non-ECE & physical endurance tests)
+                  </label>
+                  <span className="ops-muted">
+                    <ListFilter size={13} style={{ verticalAlign: 'text-bottom', marginRight: 4 }} />
+                    Showing {filteredOpportunities.length} of {opportunities.length} records
+                  </span>
+                </div>
+              </div>
+
+              <div className="ops-card-list">
+                {filteredOpportunities.map((opp) => {
+                  const next = nearestDateForOpp(opp, today);
+                  return (
+                    <article key={opp.id} className="ops-opp-card">
+                      <div className="ops-opp-head">
+                        <div>
+                          <div className="ops-meta-row" style={{ marginBottom: 4 }}>
+                            <span className="ops-chip">{CATEGORY_LABELS[opp.category]}</span>
+                            {opp.organization && <span className="ops-chip">{opp.organization}</span>}
+                            {opp.subcategory && <span className="ops-chip">{opp.subcategory}</span>}
+                            {opp.profile_fit_verified && (
+                              <span className="ops-chip ops-chip-fit">
+                                <CheckCircle2 size={11} /> ECE 2027 Match
+                              </span>
+                            )}
+                          </div>
+                          <Link href={`/opportunities/${opp.id}`} className="ops-opp-title">
+                            {opp.title}
+                          </Link>
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                          {next && (
+                            <span className="ops-chip ops-chip-fit">
+                              <Clock size={11} /> {next.label}: {next.date} ({next.days === 0 ? 'Today' : `${next.days}d`})
+                            </span>
+                          )}
+                          <span className={`ops-badge ops-badge-${opp.verification_status}`}>
+                            {opp.verification_status.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="ops-muted">{opp.summary}</div>
+
+                      <div className="briefing-meta">
+                        <span>Opens: {opp.application_open_date || 'TBA'}</span>
+                        <span>Deadline: {opp.application_deadline || 'TBA'}</span>
+                        <span>Exam: {opp.exam_date || 'TBA'}</span>
+                        <span>Branch: {opp.branch_eligibility || 'Check notice'}</span>
+                        {opp.compensation && <span>Pay/Stipend: {opp.compensation}</span>}
+                      </div>
+
+                      <div className="ops-opp-actions">
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                          {(['interested', 'applied', 'not_interested', 'completed'] as UserStatus[]).map((st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              disabled={savingId === opp.id}
+                              onClick={() => handleStatusUpdate(opp.id, { user_status: st })}
+                              className={`ops-btn-status ${opp.user_status === st ? 'active' : ''}`}
+                            >
+                              {USER_STATUS_LABELS[st]}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                          <Link href={`/opportunities/${opp.id}`} className="ops-btn-ghost">
+                            Details & Evidence
+                          </Link>
+                          <a
+                            href={opp.official_application_url || opp.source_url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ops-btn-secondary"
+                          >
+                            Official Portal <ExternalLink size={13} />
+                          </a>
+                        </div>
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          {tab === 'timeline' && (
+            <section className="ops-panel">
+              <h2 className="ops-section-heading">
+                <Calendar size={17} /> Chronological Calendar & Upcoming Dates ({timelineEvents.length})
+              </h2>
+              {timelineEvents.length === 0 ? (
+                <p className="ops-muted">No dated future events recorded yet.</p>
+              ) : (
+                <ul className="ops-list-clean">
+                  {timelineEvents.map((ev) => (
+                    <li key={ev.id}>
+                      <div className="ops-detail-topbar" style={{ flexWrap: 'wrap' }}>
+                        <div>
+                          <span className="ops-chip ops-chip-fit" style={{ marginRight: 8 }}>
+                            {ev.date} ({ev.days === 0 ? 'Today' : `in ${ev.days}d`})
+                          </span>
+                          <span className="ops-chip" style={{ marginRight: 8 }}>
+                            {ev.type}
+                          </span>
+                          <Link href={`/opportunities/${ev.oppId}`} style={{ color: '#f8fafc', fontWeight: 600 }}>
+                            {ev.title}
+                          </Link>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span className={`ops-badge ops-badge-${ev.status}`}>{ev.status.replace(/_/g, ' ')}</span>
+                          <a href={ev.url} target="_blank" rel="noopener noreferrer" className="ops-btn-ghost">
+                            Portal <ExternalLink size={12} />
+                          </a>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {tab === 'settings' && (
+            <div style={{ display: 'grid', gap: 16 }}>
+              <div className="ops-detail-grid">
+                <section className="ops-panel">
+                  <h2 className="ops-section-heading">
+                    <Smartphone size={17} /> Mobile App Installation (PWA) & Web Push
+                  </h2>
+                  <p className="ops-muted" style={{ marginBottom: 12 }}>
+                    Status:{' '}
+                    <strong>{isStandalone ? 'Installed Standalone App' : 'Running in Browser Tab'}</strong>
+                  </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                    <button type="button" onClick={handleInstallClick} className="ops-btn-primary">
+                      <Download size={15} />
+                      {isStandalone ? 'App Installed' : 'Install OpportunityOS App'}
+                    </button>
+                    <button type="button" onClick={handleEnablePush} disabled={pushBusy} className="ops-btn-secondary">
+                      <Bell size={15} />
+                      {pushBusy ? 'Enabling Push...' : 'Enable Phone Push Notifications'}
+                    </button>
+                  </div>
+                  <p className="ops-muted" style={{ fontSize: 12 }}>
+                    Registered Push Subscriptions: <strong>{settingsData?.channels.web_push_subscriptions ?? 0}</strong>.
+                    Note: iPhone Safari requires iOS 16.4+ and adding to Home Screen before tapping Enable Phone Push Notifications.
+                  </p>
+                </section>
+
+                <section className="ops-panel">
+                  <h2 className="ops-section-heading">
+                    <ShieldCheck size={17} /> Autonomous Channels & Server Health
+                  </h2>
+                  <dl className="ops-kv-list">
+                    <div>
+                      <dt>Supabase Database</dt>
+                      <dd>{settingsData?.integrations.supabase ? 'Connected' : 'Missing'}</dd>
+                    </div>
+                    <div>
+                      <dt>Web Push (VAPID)</dt>
+                      <dd>{settingsData?.channels.web_push ? 'Configured' : 'Missing Keys'}</dd>
+                    </div>
+                    <div>
+                      <dt>Email (Resend)</dt>
+                      <dd>{settingsData?.channels.email ? 'Configured' : 'Not configured'}</dd>
+                    </div>
+                    <div>
+                      <dt>Telegram Bot</dt>
+                      <dd>{settingsData?.channels.telegram ? 'Configured' : 'Not configured'}</dd>
+                    </div>
+                    <div>
+                      <dt>Web Discovery (Serper)</dt>
+                      <dd>{settingsData?.integrations.serper ? 'Configured' : 'Missing SERPER_API_KEY'}</dd>
+                    </div>
+                    <div>
+                      <dt>AI Verification (OpenAI)</dt>
+                      <dd>{settingsData?.integrations.openai ? 'Configured' : 'Missing OPENAI_API_KEY'}</dd>
+                    </div>
+                    <div>
+                      <dt>Daily Schedules (IST)</dt>
+                      <dd>
+                        {settingsData?.discoveryTime} Discovery · {settingsData?.updateTime} Briefing
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Cron Auth Secret</dt>
+                      <dd>{settingsData?.integrations.cronSecret ? 'Protected' : 'Missing CRON_SECRET'}</dd>
+                    </div>
+                  </dl>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
+                    <button type="button" onClick={() => handleTestNotification('general')} className="ops-btn-secondary">
+                      <Send size={14} /> Send Test Alert
+                    </button>
+                    <button type="button" onClick={() => handleTestNotification('briefing')} className="ops-btn-secondary">
+                      <Bell size={14} /> Test Morning Briefing Alert
+                    </button>
+                    <button
+                      type="button"
+                      disabled={importingCatalog}
+                      onClick={handleReimportResearch}
+                      className="ops-btn-ghost"
+                    >
+                      <RefreshCw size={14} /> {importingCatalog ? 'Syncing...' : 'Sync Research Catalog'}
+                    </button>
+                  </div>
+                </section>
+              </div>
+
+              <section className="ops-panel">
+                <h2 className="ops-section-heading">
+                  <Activity size={17} /> Automated Scan Runs ({settingsData?.scanHistory.length || 0})
+                </h2>
+                <ul className="ops-list-clean">
+                  {(settingsData?.scanHistory || []).map((run) => (
+                    <li key={run.id}>
+                      <div className="ops-detail-topbar" style={{ flexWrap: 'wrap' }}>
+                        <div>
+                          <span className={`ops-badge ops-badge-${run.status}`} style={{ marginRight: 8 }}>
+                            {run.status}
+                          </span>
+                          <strong>{run.trigger_type.toUpperCase()}</strong> · {run.sources_scanned} sources · +
+                          {run.records_added} added · {run.records_updated} updated · {run.duplicates_skipped} skipped
+                        </div>
+                        <span className="ops-muted">{fmtIst(run.completed_at || run.started_at)}</span>
+                      </div>
+                      {run.error_message && (
+                        <div className="ops-muted" style={{ marginTop: 4, color: '#fda4af' }}>
+                          {run.error_message}
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+
+              <section className="ops-panel">
+                <h2 className="ops-section-heading">
+                  <History size={17} /> Notification Delivery History ({settingsData?.notificationHistory.length || 0})
+                </h2>
+                {(settingsData?.notificationHistory || []).length === 0 ? (
+                  <p className="ops-muted">
+                    No notifications recorded yet. Subscribe a device or configure Email/Telegram and trigger a test.
+                  </p>
+                ) : (
+                  <ul className="ops-list-clean">
+                    {(settingsData?.notificationHistory || []).map((log) => (
+                      <li key={log.id}>
+                        <div className="ops-small-meta">
+                          <span className="ops-chip">{log.channel}</span>
+                          <span className="ops-chip">{log.notification_type}</span>
+                          <span
+                            className={`ops-badge ${
+                              log.status === 'sent' ? 'ops-badge-verified' : 'ops-badge-needs_review'
+                            }`}
+                          >
+                            {log.status}
+                          </span>
+                          <span>{fmtIst(log.sent_at)}</span>
+                        </div>
+                        <strong>{log.title}</strong>
+                        {log.detail && <div className="ops-muted">{log.detail}</div>}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {settingsData?.candidateProfile && (
+                <section className="ops-panel">
+                  <h2 className="ops-section-heading">
+                    <AlertTriangle size={17} /> Candidate Eligibility Profile
+                  </h2>
+                  <p className="ops-muted">
+                    {settingsData.candidateProfile.degree} · Batch {settingsData.candidateProfile.graduationYear} ·{' '}
+                    {settingsData.candidateProfile.institution} · {settingsData.candidateProfile.locationPreference} ·
+                    Min Full-Time ₹{settingsData.candidateProfile.minFullTimeLpa} LPA · Min Internship ₹
+                    {settingsData.candidateProfile.minInternshipMonthlyInr.toLocaleString('en-IN')}/month · Physical endurance
+                    roles excluded unless separately tracked.
+                  </p>
+                </section>
+              )}
+            </div>
+          )}
+        </>
+      )}
     </div>
-   </div>
-   <div className="scan-head-right">
-    <span className={`scan-badge ${report.status}`}>{badgeLabel}</span>
-    {report.status!=='running'&&<button className="icon-btn" onClick={onDismiss} aria-label="Dismiss scan report"><X size={15}/></button>}
-   </div>
-  </div>
-  {report.status!=='running'&&<div className="scan-metrics">
-   <div><span>Sources scanned</span><b>{report.scanned}</b></div>
-   <div><span>New discovered</span><b>{report.added}</b></div>
-   <div><span>Date updates</span><b>{report.updated}</b></div>
-   <div><span>Skipped</span><b>{report.skipped}</b></div>
-   <div><span>Failed / errors</span><b>{report.errors.length}</b></div>
-  </div>}
-  {report.errors.length>0&&<div className="scan-errors">
-   <b>Error &amp; failed source details</b>
-   <ul>{report.errors.map((err,idx)=><li key={`${idx}-${err.slice(0,24)}`}>{err}</li>)}</ul>
-  </div>}
- </section>;
+  );
 }

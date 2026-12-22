@@ -1,58 +1,476 @@
 import OpenAI from 'openai';
-import type { Category } from './types';
-import { domainFor } from './sources';
-export type ParsedOpportunity={title:string;organization:string|null;category:Category;summary:string;eligibility_summary:string|null;application_open_date:string|null;application_deadline:string|null;exam_date:string|null;result_date:string|null;evidence:Array<{field:string;quote:string}>;profile_match:boolean;eligibility_evidence:string|null;compensation:string|null;confidence:number};
-function cleanHtml(html:string){return html.replace(/<(script|style|noscript|svg)[\s\S]*?<\/\1>/gi,' ').replace(/<\/(p|div|li|tr|h[1-6]|br|section|article)>/gi,'\n').replace(/<[^>]+>/g,' ').replace(/&nbsp;/g,' ').replace(/&amp;/g,'&').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/[ \t]+/g,' ').replace(/\n\s*\n+/g,'\n').trim().slice(0,24000);}
-export async function fetchOfficialPage(url:string){if(!domainFor(url))throw new Error('Source host is not in the official-source registry.');const response=await fetch(url,{redirect:'follow',signal:AbortSignal.timeout(8000),headers:{'User-Agent':'OpportunityOS/1.0 (personal opportunity tracker)'},cache:'no-store'});if(!response.ok)throw new Error(`Source returned HTTP ${response.status}`);const finalUrl=response.url;if(!domainFor(finalUrl))throw new Error('Official page redirected outside the approved official domains.');const contentType=response.headers.get('content-type')||'';if(!contentType.includes('text/html')&&!contentType.includes('text/plain'))throw new Error('Non-HTML notification (often a PDF): retained as a source lead but not auto-published.');return {text:cleanHtml(await response.text()),finalUrl};}
-function isIsoDate(v:string|null){return v===null||/^\d{4}-\d{2}-\d{2}$/.test(v);}
-function dateTokens(text:string){
- const tokens:string[]=[];
- const patterns=[/\b\d{4}-\d{2}-\d{2}\b/g,/\b\d{1,2}[/-]\d{1,2}[/-]\d{4}\b/g,/\b\d{1,2}(?:st|nd|rd|th)?[\s,.-]+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)[\s,.-]+\d{4}\b/gi,/\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2},?\s+\d{4}\b/gi];
- for(const pattern of patterns)for(const m of text.matchAll(pattern))tokens.push(m[0]);return tokens;
+import { cleanTrackingUrl, todayInIST } from './dedupe';
+import { CANDIDATE_PROFILE, type Category, type DateStatus, type VerificationStatus } from './types';
+
+export type PageFetchResult = {
+  ok: boolean;
+  status: number;
+  url: string;
+  finalUrl: string;
+  title: string;
+  text: string;
+  contentType: string;
+  error?: string;
+};
+
+export type VerifiedOpportunity = {
+  title: string;
+  category: Category;
+  subcategory: string | null;
+  organization: string;
+  cycle_year: string;
+  summary: string;
+  eligibility_summary: string;
+  eligibility_criteria: string;
+  branch_eligibility: string;
+  graduation_year_eligibility: string;
+  location_mode: string;
+  physical_test_required: boolean;
+  source_url: string;
+  official_notification_url: string;
+  official_application_url: string;
+  application_open_date: string | null;
+  application_deadline: string | null;
+  exam_date: string | null;
+  result_date: string | null;
+  programme_start_date: string | null;
+  programme_end_date: string | null;
+  date_notes: string;
+  date_status: DateStatus;
+  dates_verified: boolean;
+  verification_status: VerificationStatus;
+  confidence: number;
+  profile_fit_verified: boolean;
+  compensation: string | null;
+  evidence: Array<{ field: string; quote: string }>;
+};
+
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+export function toIso(value?: string | null): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  const match = trimmed.match(/\b(20\d{2}-\d{2}-\d{2})\b/);
+  if (!match) return null;
+  const iso = match[1];
+  const parsed = Date.parse(`${iso}T00:00:00Z`);
+  return Number.isNaN(parsed) ? null : iso;
 }
-function toIso(token:string){
- if(/^\d{4}-\d{2}-\d{2}$/.test(token))return token;
- const slash=token.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);if(slash){const d=Number(slash[1]),m=Number(slash[2]),y=Number(slash[3]);if(m>12)return `${y}-${String(d).padStart(2,'0')}-${String(m).padStart(2,'0')}`;return `${y}-${String(m).padStart(2,'0')}-${String(d).padStart(2,'0')}`;}
- const cleaned=token.replace(/(\d+)(st|nd|rd|th)/i,'$1').trim();
- // Parse in UTC so server/local timezone offsets (e.g. IST) never shift calendar dates by -1 day.
- const parsed=Date.parse(`${cleaned} UTC`);
- const fallback=Number.isNaN(parsed)?Date.parse(cleaned):parsed;
- if(Number.isNaN(fallback))return null;
- const d=new Date(fallback);
- return `${d.getUTCFullYear()}-${String(d.getUTCMonth()+1).padStart(2,'0')}-${String(d.getUTCDate()).padStart(2,'0')}`;
+
+export function stripHtmlToText(html: string): { title: string; text: string } {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = (titleMatch?.[1] || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  const text = html
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return { title, text };
 }
-function titleGroundedInPage(title:string,pageText:string){
- const norm=(v:string)=>v.toLowerCase().replace(/[^a-z0-9\s]/g,' ').replace(/\s+/g,' ').trim();
- const normPage=norm(pageText);
- const words=norm(title).split(' ').filter(w=>w.length>=3);
- if(!words.length)return normPage.includes(norm(title));
- const hits=words.filter(w=>normPage.includes(w)).length;
- return hits>=Math.ceil(words.length*0.5);
+
+export function titleGroundedInPage(title: string, pageText: string): boolean {
+  const normalizedPage = pageText.toLowerCase();
+  if (!normalizedPage) return false;
+  const stopWords = new Set(['2026', '2027', '2028', 'exam', 'india', 'recruitment', 'program', 'programme', 'cycle']);
+  const tokens = title
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length >= 3 && !stopWords.has(token));
+
+  if (!tokens.length) return true;
+  const hits = tokens.filter((token) => normalizedPage.includes(token));
+  return hits.length >= Math.min(2, tokens.length);
 }
-function quoteIsEvidence(quote:string,pageText:string,date:string|null){const norm=(s:string)=>s.toLowerCase().replace(/\s+/g,' ').trim();return quote.length>=12&&norm(pageText).includes(norm(quote))&&(!date||dateTokens(quote).some(t=>toIso(t)===date));}
-function compensationBelowTarget(text:string|null,category:Category){
- if(!text)return false;const v=text.toLowerCase().replace(/,/g,'').replace(/₹|inr/g,' ');
- if(category==='internship'){
-  if(/unpaid|no stipend|without stipend|voluntary/i.test(v))return true;
-  const k=v.match(/(\d+(?:\.\d+)?)\s*k\s*(?:\/|per\s*)?(?:month|monthly|pm)/i);if(k)return Number(k[1])*1000<15000;
-  const monthly=v.match(/(\d+(?:\.\d+)?)\s*(?:\/|per\s*)?(?:month|monthly|pm)/i);if(monthly)return Number(monthly[1])<15000;
- }
- if(category==='full_time'){
-  const lpa=v.match(/(\d+(?:\.\d+)?)\s*(?:lpa|lakhs?|lac)(?:\s*(?:per annum|p\.?a\.?))?/i);if(lpa)return Number(lpa[1])<10;
-  const annual=v.match(/(\d+(?:\.\d+)?)\s*(?:per annum|\/year|annual|p\.?a\.?)/i);if(annual)return Number(annual[1])<1000000;
- }
- return false;
+
+export function quoteIsEvidence(quote: string, pageText: string): boolean {
+  const cleanQuote = quote.replace(/\s+/g, ' ').trim().toLowerCase();
+  const cleanPage = pageText.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!cleanQuote || cleanQuote.length < 10 || !cleanPage) return false;
+  if (cleanPage.includes(cleanQuote)) return true;
+
+  // Allow matching when punctuation/whitespace differs slightly
+  const words = cleanQuote.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
+  if (words.length < 3) return false;
+  const matched = words.filter((w) => cleanPage.includes(w));
+  return matched.length >= Math.ceil(words.length * 0.75);
 }
-export async function parseAndVerify(url:string,category:Category,pageText:string):Promise<ParsedOpportunity|null>{
- const client=new OpenAI({apiKey:process.env.OPENAI_API_KEY});const model=process.env.OPENAI_MODEL||'gpt-4.1-mini';
- const response=await client.chat.completions.create({model,response_format:{type:'json_object'},temperature:0,messages:[
-  {role:'system',content:'Extract one real recruitment, entrance exam, fellowship, scholarship, internship, research or open-source opportunity from the supplied official page text. This is for one user in India: final-year B.Tech Electronics & Communication Engineering (ECE), graduating in 2027; interested in government technical roles, PSU, M.Tech/MS/MBA/PG, research, open source, software engineering, full-stack, AI/ML, data and ECE roles. Minimum target compensation is INR 10 LPA for full-time jobs and INR 15,000/month for internships. Never infer or guess dates or eligibility. Return a JSON object with keys: title, organization, category, summary, eligibility_summary, application_open_date, application_deadline, exam_date, result_date, evidence (array of {field,quote}), profile_match (boolean), eligibility_evidence (string or null), compensation (string or null), confidence (0..1). Dates must be ISO YYYY-MM-DD or null. Only include a date if explicitly stated; for every non-null date provide an exact verbatim quote containing that date and its meaning. Set profile_match true only when the official text explicitly supports the user profile (ECE/engineering/all branches or the relevant B.Tech 2027 batch, or an appropriate PG/open-source/research eligibility). For full-time and internships, if the stated pay is below the threshold, set false; if pay is not disclosed, it may still match but say Not disclosed in compensation. eligibility_evidence must be an exact verbatim quote supporting profile_match. If eligibility is missing, unclear or not supported, set profile_match false. Do not invent any fields.'},
-  {role:'user',content:JSON.stringify({official_url:url,suggested_category:category,page_text:pageText})}
- ]});
- const raw=response.choices[0]?.message?.content;if(!raw)return null;const data=JSON.parse(raw) as ParsedOpportunity;if(!data.title||!domainFor(url)||data.profile_match!==true||!data.eligibility_evidence)return null;
- const normalize=(v:string)=>v.toLowerCase().replace(/\s+/g,' ').trim();if(!normalize(pageText).includes(normalize(data.eligibility_evidence)))return null;if(!titleGroundedInPage(data.title,pageText))return null;if(compensationBelowTarget(data.compensation,data.category))return null;
- const allowed=['government_job','psu','pg_entrance','open_source','internship','full_time','scholarship','research'];if(!allowed.includes(data.category))data.category=category;
- const fields:Array<keyof Pick<ParsedOpportunity,'application_open_date'|'application_deadline'|'exam_date'|'result_date'>>=['application_open_date','application_deadline','exam_date','result_date'];const validEvidence:ParsedOpportunity['evidence']=[];
- for(const field of fields){const date=data[field];if(!date)continue;const ev=(data.evidence||[]).find(x=>x.field===field&&quoteIsEvidence(x.quote,pageText,date));if(!isIsoDate(date)||!ev||Number.isNaN(Date.parse(`${date}T00:00:00Z`)))data[field]=null;else validEvidence.push({field,quote:ev.quote});}
- data.evidence=validEvidence;data.confidence=Math.max(0,Math.min(1,Number(data.confidence)||0));return data;
+
+export function requiresPhysicalEnduranceTest(text: string): boolean {
+  const lower = text.toLowerCase();
+  const explicitExclusion =
+    /(no|without|exempt\s+from|non-)\s*(physical\s*(efficiency|endurance|standard)|pet\b|running\s*test)/i.test(lower);
+  if (explicitExclusion) return false;
+
+  const hasPhysicalKeyword =
+    /\b(physical\s*efficiency\s*test|physical\s*endurance\s*test|pet\s*\/\s*pst|running\s*test|1600\s*m\s*run|5\s*km\s*run|high\s*jump|long\s*jump|shot\s*put|race\s*test)\b/i.test(
+      lower
+    );
+  const separateCivilOption =
+    /(opt\s*out\s*of\s*dsp|non-uniformed|choose\s*non-uniformed|avoid\s*uniformed)/i.test(lower);
+  return hasPhysicalKeyword && !separateCivilOption;
+}
+
+export function compensationBelowTarget(
+  category: Category,
+  compensation?: string | null,
+  summary?: string | null
+): boolean {
+  const combined = `${compensation || ''} ${summary || ''}`.toLowerCase();
+  if (!combined.trim()) return false;
+
+  // Government/PSU Pay Matrix levels & civil service grades meet compensation goals unless stated otherwise
+  if (category === 'government_job' || category === 'psu' || category === 'pg_entrance' || category === 'scholarship' || category === 'research') {
+    return false;
+  }
+
+  if (category === 'full_time') {
+    const lpaMatch = combined.match(/(\d+(?:\.\d+)?)\s*(?:lpa|lakhs?\s*(?:per\s*annum|p\.?a\.?))/i);
+    if (lpaMatch) {
+      const value = Number.parseFloat(lpaMatch[1]);
+      if (Number.isFinite(value) && value < CANDIDATE_PROFILE.minFullTimeLpa) return true;
+    }
+    const monthlyMatch = combined.match(/(?:rs\.?|inr|₹)\s*(\d[\d,]{3,})(?:\s*\/\s*mo|\s*per\s*month|\s*pm)/i);
+    if (monthlyMatch) {
+      const monthly = Number.parseFloat(monthlyMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(monthly) && monthly * 12 < CANDIDATE_PROFILE.minFullTimeLpa * 100000) return true;
+    }
+  }
+
+  if (category === 'internship') {
+    if (/\bunpaid\b/i.test(combined)) return true;
+    const kMatch = combined.match(/(\d+(?:\.\d+)?)\s*k\s*(?:\/?\s*m|per\s*month)/i);
+    if (kMatch) {
+      const monthly = Number.parseFloat(kMatch[1]) * 1000;
+      if (Number.isFinite(monthly) && monthly < CANDIDATE_PROFILE.minInternshipMonthlyInr) return true;
+    }
+    const inrMatch = combined.match(/(?:rs\.?|inr|₹)\s*(\d[\d,]{3,})(?:\s*\/\s*(?:mo|month)|\s*per\s*month|\s*pm)?/i);
+    if (inrMatch) {
+      const monthly = Number.parseFloat(inrMatch[1].replace(/,/g, ''));
+      if (Number.isFinite(monthly) && monthly > 0 && monthly < CANDIDATE_PROFILE.minInternshipMonthlyInr) return true;
+    }
+  }
+
+  return false;
+}
+
+async function fetchWithRetry(url: string, maxAttempts = 2): Promise<Response> {
+  let lastError: unknown;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
+    try {
+      const response = await fetch(url, {
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.8,*/*;q=0.7',
+          'Accept-Language': 'en-IN,en;q=0.9',
+        },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (response.ok || (response.status >= 400 && response.status < 500 && response.status !== 429)) {
+        return response;
+      }
+      lastError = new Error(`HTTP ${response.status}`);
+    } catch (error) {
+      clearTimeout(timer);
+      lastError = error;
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+export async function fetchOfficialPage(rawUrl: string): Promise<PageFetchResult> {
+  const url = cleanTrackingUrl(rawUrl);
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', contentType: '', error: 'Unsupported URL scheme' };
+    }
+  } catch {
+    return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', contentType: '', error: 'Invalid URL' };
+  }
+
+  try {
+    const response = await fetchWithRetry(url, 2);
+    const contentType = response.headers.get('content-type') || '';
+
+    if (!response.ok) {
+      return {
+        ok: false,
+        status: response.status,
+        url,
+        finalUrl: response.url || url,
+        title: '',
+        text: '',
+        contentType,
+        error: `HTTP ${response.status}`,
+      };
+    }
+
+    if (contentType.includes('application/pdf')) {
+      return {
+        ok: true,
+        status: response.status,
+        url,
+        finalUrl: response.url || url,
+        title: 'Official PDF Notification',
+        text: `Official PDF notice reachable at ${response.url || url}.`,
+        contentType,
+      };
+    }
+
+    const raw = await response.text();
+    const { title, text } = stripHtmlToText(raw);
+    return {
+      ok: true,
+      status: response.status,
+      url,
+      finalUrl: response.url || url,
+      title,
+      text: text.slice(0, 18000),
+      contentType,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      status: 0,
+      url,
+      finalUrl: url,
+      title: '',
+      text: '',
+      contentType: '',
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export async function parseAndVerify(
+  url: string,
+  category: Category,
+  pageText: string,
+  hintOrganization?: string | null
+): Promise<VerifiedOpportunity | null> {
+  if (!process.env.OPENAI_API_KEY) return null;
+  if (!pageText || pageText.trim().length < 80) return null;
+
+  const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const today = todayInIST();
+
+  const prompt = [
+    `You are an uncompromising verification extractor for OpportunityOS. Today (IST) is ${today}.`,
+    `Candidate Profile:`,
+    `- Degree: ${CANDIDATE_PROFILE.degree}`,
+    `- Graduation Year: ${CANDIDATE_PROFILE.graduationYear}`,
+    `- Institution: ${CANDIDATE_PROFILE.institution}`,
+    `- Location: ${CANDIDATE_PROFILE.locationPreference}`,
+    `- Min Full-Time CTC: INR ${CANDIDATE_PROFILE.minFullTimeLpa} LPA; Min Internship Stipend: INR ${CANDIDATE_PROFILE.minInternshipMonthlyInr}/month`,
+    `- Exclude recruitments requiring physical running, PET, PST, or endurance tests unless a non-physical civil/technical track exists.`,
+    `Instructions:`,
+    `1. Extract ONLY facts directly supported by the official page text below. NEVER invent deadlines, exam dates, salary, or eligibility.`,
+    `2. Determine whether B.Tech ECE (${CANDIDATE_PROFILE.graduationYear} graduating batch) is eligible individually. Never assume every graduate role accepts ECE.`,
+    `3. Set "date_status" to one of: "confirmed", "tentative", "expected", "unannounced".`,
+    `4. Set "verification_status" to:`,
+    `   - "closed" if application_deadline < ${today} or page explicitly states registrations closed.`,
+    `   - "verified" ONLY when official source text explicitly confirms dates/status with verbatim quotes.`,
+    `   - "tentative" when dates are tentative/proposed or based on academic calendar subject to change.`,
+    `   - "awaiting_notification" when official announcement/dates are not published yet.`,
+    `   - "needs_review" when dates conflict, branch eligibility is ambiguous for ECE, or evidence is partial.`,
+    `5. Include at least one exact verbatim quote from the page text inside "evidence" ([{ "field": "...", "quote": "..." }]).`,
+    `Return valid JSON matching this schema:`,
+    `{
+      "relevant": boolean,
+      "title": string,
+      "organization": string,
+      "subcategory": string | null,
+      "cycle_year": string,
+      "summary": string,
+      "eligibility_criteria": string,
+      "branch_eligibility": string,
+      "graduation_year_eligibility": string,
+      "location_mode": string,
+      "physical_test_required": boolean,
+      "official_notification_url": string,
+      "official_application_url": string,
+      "application_open_date": "YYYY-MM-DD" | null,
+      "application_deadline": "YYYY-MM-DD" | null,
+      "exam_date": "YYYY-MM-DD" | null,
+      "result_date": "YYYY-MM-DD" | null,
+      "programme_start_date": "YYYY-MM-DD" | null,
+      "programme_end_date": "YYYY-MM-DD" | null,
+      "date_notes": string,
+      "date_status": "confirmed" | "tentative" | "expected" | "unannounced",
+      "verification_status": "verified" | "tentative" | "awaiting_notification" | "needs_review" | "closed",
+      "profile_fit_verified": boolean,
+      "compensation": string | null,
+      "confidence": number,
+      "evidence": [{ "field": string, "quote": string }]
+    }`,
+    `Source URL: ${url}`,
+    `Category hint: ${category}`,
+    hintOrganization ? `Organization hint: ${hintOrganization}` : '',
+    `--- OFFICIAL PAGE TEXT ---`,
+    pageText.slice(0, 12000),
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const completion = await openai.chat.completions.create({
+    model: process.env.OPENAI_MODEL || 'gpt-4o-mini',
+    temperature: 0.1,
+    response_format: { type: 'json_object' },
+    messages: [{ role: 'user', content: prompt }],
+  });
+
+  const rawContent = completion.choices[0]?.message?.content;
+  if (!rawContent) return null;
+
+  const parsed = JSON.parse(rawContent) as Record<string, unknown>;
+  if (parsed.relevant === false || typeof parsed.title !== 'string' || !parsed.title.trim()) {
+    return null;
+  }
+
+  const title = parsed.title.trim();
+  const organization =
+    typeof parsed.organization === 'string' && parsed.organization.trim()
+      ? parsed.organization.trim()
+      : hintOrganization || new URL(url).hostname.replace(/^www\./, '');
+  const summary = typeof parsed.summary === 'string' ? parsed.summary.trim() : '';
+  const eligibilityCriteria =
+    typeof parsed.eligibility_criteria === 'string'
+      ? parsed.eligibility_criteria.trim()
+      : typeof parsed.eligibility_summary === 'string'
+        ? parsed.eligibility_summary.trim()
+        : 'Check official notification for exact eligibility.';
+  const compensation = typeof parsed.compensation === 'string' && parsed.compensation.trim() ? parsed.compensation.trim() : null;
+
+  if (compensationBelowTarget(category, compensation, summary)) {
+    return null;
+  }
+
+  const physicalRequired =
+    Boolean(parsed.physical_test_required) || requiresPhysicalEnduranceTest(`${title} ${summary} ${eligibilityCriteria}`);
+  if (physicalRequired) {
+    // Section 6: Exclude recruitments requiring physical running/endurance tests
+    return null;
+  }
+
+  const openDate = toIso(typeof parsed.application_open_date === 'string' ? parsed.application_open_date : null);
+  const deadline = toIso(typeof parsed.application_deadline === 'string' ? parsed.application_deadline : null);
+  const examDate = toIso(typeof parsed.exam_date === 'string' ? parsed.exam_date : null);
+  const resultDate = toIso(typeof parsed.result_date === 'string' ? parsed.result_date : null);
+  const progStart = toIso(typeof parsed.programme_start_date === 'string' ? parsed.programme_start_date : null);
+  const progEnd = toIso(typeof parsed.programme_end_date === 'string' ? parsed.programme_end_date : null);
+
+  const rawEvidence = Array.isArray(parsed.evidence)
+    ? parsed.evidence
+        .filter(
+          (item): item is { field: string; quote: string } =>
+            Boolean(item) && typeof item.field === 'string' && typeof item.quote === 'string'
+        )
+        .filter((item) => quoteIsEvidence(item.quote, pageText))
+    : [];
+
+  const titleOk = titleGroundedInPage(title, pageText);
+  const hasAnyDate = Boolean(openDate || deadline || examDate || resultDate || progStart);
+  const validDateStatus: DateStatus =
+    parsed.date_status === 'confirmed' ||
+    parsed.date_status === 'tentative' ||
+    parsed.date_status === 'expected'
+      ? parsed.date_status
+      : 'unannounced';
+
+  let verificationStatus: VerificationStatus =
+    parsed.verification_status === 'verified' ||
+    parsed.verification_status === 'tentative' ||
+    parsed.verification_status === 'awaiting_notification' ||
+    parsed.verification_status === 'needs_review' ||
+    parsed.verification_status === 'closed'
+      ? parsed.verification_status
+      : 'needs_review';
+
+  if (deadline && deadline < today) {
+    verificationStatus = 'closed';
+  } else if (verificationStatus === 'verified' && (!titleOk || rawEvidence.length === 0 || validDateStatus !== 'confirmed')) {
+    verificationStatus = validDateStatus === 'tentative' ? 'tentative' : hasAnyDate ? 'needs_review' : 'awaiting_notification';
+  }
+
+  const cleanSource = cleanTrackingUrl(url);
+  const notifUrl =
+    typeof parsed.official_notification_url === 'string' && parsed.official_notification_url.startsWith('http')
+      ? cleanTrackingUrl(parsed.official_notification_url)
+      : cleanSource;
+  const applyUrl =
+    typeof parsed.official_application_url === 'string' && parsed.official_application_url.startsWith('http')
+      ? cleanTrackingUrl(parsed.official_application_url)
+      : cleanSource;
+
+  return {
+    title,
+    category,
+    subcategory: typeof parsed.subcategory === 'string' ? parsed.subcategory.trim() : null,
+    organization,
+    cycle_year: typeof parsed.cycle_year === 'string' && parsed.cycle_year.trim() ? parsed.cycle_year.trim() : '2027',
+    summary,
+    eligibility_summary: eligibilityCriteria,
+    eligibility_criteria: eligibilityCriteria,
+    branch_eligibility:
+      typeof parsed.branch_eligibility === 'string' && parsed.branch_eligibility.trim()
+        ? parsed.branch_eligibility.trim()
+        : 'Verify ECE eligibility in official notice',
+    graduation_year_eligibility:
+      typeof parsed.graduation_year_eligibility === 'string' && parsed.graduation_year_eligibility.trim()
+        ? parsed.graduation_year_eligibility.trim()
+        : 'Verify 2027 batch cutoff',
+    location_mode:
+      typeof parsed.location_mode === 'string' && parsed.location_mode.trim()
+        ? parsed.location_mode.trim()
+        : 'All India',
+    physical_test_required: false,
+    source_url: cleanSource,
+    official_notification_url: notifUrl,
+    official_application_url: applyUrl,
+    application_open_date: openDate,
+    application_deadline: deadline,
+    exam_date: examDate,
+    result_date: resultDate,
+    programme_start_date: progStart,
+    programme_end_date: progEnd,
+    date_notes:
+      typeof parsed.date_notes === 'string' && parsed.date_notes.trim()
+        ? parsed.date_notes.trim()
+        : 'Verified against official webpage',
+    date_status: validDateStatus,
+    dates_verified: verificationStatus === 'verified',
+    verification_status: verificationStatus,
+    confidence:
+      typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
+        ? Math.min(1, Math.max(0.1, parsed.confidence))
+        : verificationStatus === 'verified'
+          ? 0.9
+          : 0.65,
+    profile_fit_verified: Boolean(parsed.profile_fit_verified),
+    compensation,
+    evidence: rawEvidence.length ? rawEvidence : [{ field: 'official_url', quote: `Fetched ${cleanSource}` }],
+  };
 }

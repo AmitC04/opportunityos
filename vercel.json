@@ -1,9 +1,17 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "crons": [
-    {
-      "path": "/api/cron/daily",
-      "schedule": "30 2 * * *"
+  "schedules": {
+    "daily-discovery": {
+      "schedule": "0 7 * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/cron/discovery",
+      "requestMethod": "GET"
+    },
+    "daily-briefing": {
+      "schedule": "0 8 * * *",
+      "timezone": "Asia/Kolkata",
+      "path": "/api/cron/briefing",
+      "requestMethod": "GET"
     }
-  ]
+  }
 }

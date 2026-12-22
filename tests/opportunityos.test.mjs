@@ -1,0 +1,227 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildDedupeKey,
+  cleanTrackingUrl,
+  computeNextReminderDate,
+  dayDelta,
+  isEligibleForReminders,
+  nextActionableDate,
+  reminderCadenceDays,
+} from '../lib/dedupe.ts';
+import {
+  compensationBelowTarget,
+  quoteIsEvidence,
+  requiresPhysicalEnduranceTest,
+  titleGroundedInPage,
+  toIso,
+} from '../lib/verification.ts';
+import { chunkDomainClauses } from '../lib/discovery.ts';
+import { OFFICIAL_DOMAINS } from '../lib/sources.ts';
+import {
+  BRIEFING_ZERO_NEW_MESSAGE,
+  buildBriefingReportFromData,
+} from '../lib/briefing.ts';
+
+test('dedupe_key normalizes organization, title, and cycle year without duplicates', () => {
+  const a = buildDedupeKey('Bharat Heavy Electricals Limited (BHEL)', 'BHEL Engineer / Executive Trainee 2027', '2027');
+  const b = buildDedupeKey('Bharat Heavy Electricals Limited (BHEL)', 'BHEL Engineer Executive Trainee', '2027');
+  const c = buildDedupeKey('GATE Committee', 'GATE 2028', '2028');
+  const d = buildDedupeKey('GATE Committee', 'GATE 2027', '2027');
+
+  assert.equal(a, b);
+  assert.notEqual(c, d);
+  assert.equal(
+    cleanTrackingUrl('https://cmat.nta.nic.in/?utm_source=chatgpt.com&id=42'),
+    'https://cmat.nta.nic.in/?id=42'
+  );
+});
+
+test('verification helpers validate ISO dates, grounding, compensation floor, and physical tests', () => {
+  assert.equal(toIso('2027-02-13'), '2027-02-13');
+  assert.equal(toIso('Feb 2027 tentative'), null);
+
+  assert.equal(
+    titleGroundedInPage('BARC OCES / DGFS 2027', 'Welcome to BARC OCES DGFS recruitment portal'),
+    true
+  );
+  assert.equal(titleGroundedInPage('Google Summer of Code 2027', 'Unrelated state portal page'), false);
+
+  assert.equal(
+    quoteIsEvidence(
+      'Application window opens 15 March 2027',
+      'Official notice: The application window opens 15 March 2027 for contributors.'
+    ),
+    true
+  );
+  assert.equal(quoteIsEvidence('Guaranteed 25 LPA package', 'Official notice for entrance exam'), false);
+
+  // Candidate floor: >= 10 LPA FT, >= 15,000/month intern
+  assert.equal(compensationBelowTarget('full_time', '6.5 LPA'), true);
+  assert.equal(compensationBelowTarget('full_time', '12 LPA'), false);
+  assert.equal(compensationBelowTarget('internship', '₹10,000/month'), true);
+  assert.equal(compensationBelowTarget('internship', '₹25,000/month'), false);
+  assert.equal(compensationBelowTarget('government_job', 'Level 7 Pay Matrix'), false);
+
+  // Physical running / endurance test filter
+  assert.equal(requiresPhysicalEnduranceTest('Sub Inspector with 1600m run and PET/PST'), true);
+  assert.equal(requiresPhysicalEnduranceTest('Scientific Officer CBT and interview; no running test'), false);
+});
+
+test('discovery search query chunks stay within 32-token search budget', () => {
+  const queries = chunkDomainClauses(
+    OFFICIAL_DOMAINS.government_job,
+    'India central state government recruitment 2027 notification application last date'
+  );
+  assert.ok(queries.length >= 4);
+  for (const q of queries) {
+    const words = q.trim().split(/\s+/).length;
+    assert.ok(words <= 32, `Query exceeded 32 tokens (${words}): ${q}`);
+  }
+});
+
+test('intelligent reminder cadence and stop rules work independently for deadlines and exams', () => {
+  assert.equal(reminderCadenceDays(45), 3);
+  assert.equal(reminderCadenceDays(30), 2);
+  assert.equal(reminderCadenceDays(8), 2);
+  assert.equal(reminderCadenceDays(7), 1);
+  assert.equal(reminderCadenceDays(1), 1);
+  assert.equal(reminderCadenceDays(0), 1);
+
+  assert.equal(dayDelta('2027-01-12', '2026-12-22'), 21);
+
+  assert.equal(
+    isEligibleForReminders({ archived: false, verification_status: 'verified', user_status: 'interested' }),
+    true
+  );
+  assert.equal(
+    isEligibleForReminders({ archived: false, verification_status: 'verified', user_status: 'not_interested' }),
+    false
+  );
+  assert.equal(
+    isEligibleForReminders({ archived: false, verification_status: 'verified', user_status: 'completed' }),
+    false
+  );
+
+  // When not applied yet, reminder schedules immediately before first ping
+  const notAppliedNext = computeNextReminderDate(
+    {
+      archived: false,
+      verification_status: 'verified',
+      user_status: 'interested',
+      application_open_date: null,
+      application_deadline: '2027-01-12',
+      exam_date: '2027-03-13',
+      result_date: null,
+      reminder_state: {},
+    },
+    '2026-12-22'
+  );
+  assert.equal(notAppliedNext, '2026-12-22');
+
+  // Once applied, application_deadline reminders stop while exam_date reminders still schedule
+  const appliedNext = computeNextReminderDate(
+    {
+      archived: false,
+      verification_status: 'verified',
+      user_status: 'applied',
+      application_open_date: null,
+      application_deadline: '2026-12-25',
+      exam_date: '2027-02-13',
+      result_date: null,
+      reminder_state: { 'exam_date:2027-02-13': '2026-12-20T03:00:00.000Z' },
+    },
+    '2026-12-22'
+  );
+  // exam_date is 53 days away -> cadence is every 3 days -> 2026-12-20 + 3d = 2026-12-23
+  assert.equal(appliedNext, '2026-12-23');
+
+  // If official date changes to 2027-02-20, new date key has no prior reminder -> reschedules to today!
+  const rescheduledNext = computeNextReminderDate(
+    {
+      archived: false,
+      verification_status: 'verified',
+      user_status: 'applied',
+      application_open_date: null,
+      application_deadline: '2026-12-25',
+      exam_date: '2027-02-20',
+      result_date: null,
+      reminder_state: { 'exam_date:2027-02-13': '2026-12-20T03:00:00.000Z' },
+    },
+    '2026-12-22'
+  );
+  assert.equal(rescheduledNext, '2026-12-22');
+});
+
+test('daily briefing builds accurate buckets and zero-discovery fallback message without fabrication', () => {
+  const sampleOpp = {
+    id: 'opp-1',
+    dedupe_key: 'barc::oces::2027',
+    title: 'BARC OCES 2027',
+    category: 'psu',
+    subcategory: 'Scientific Officer',
+    organization: 'BARC',
+    cycle_year: '2027',
+    summary: 'Electronics recruitment',
+    eligibility_summary: 'B.Tech ECE 60%',
+    eligibility_criteria: 'B.Tech ECE 60%',
+    branch_eligibility: 'ECE explicitly eligible',
+    graduation_year_eligibility: '2027 batch eligible',
+    location_mode: 'All India',
+    physical_test_required: false,
+    source_url: 'https://www.barcocesexam.in/',
+    official_notification_url: 'https://www.barcocesexam.in/',
+    official_application_url: 'https://www.barcocesexam.in/',
+    source_research_link: null,
+    source_domain: 'barcocesexam.in',
+    application_open_date: '2026-12-15',
+    application_deadline: '2026-12-24',
+    exam_date: '2026-12-29',
+    result_date: null,
+    programme_start_date: null,
+    programme_end_date: null,
+    date_notes: 'Confirmed',
+    date_status: 'confirmed',
+    dates_verified: true,
+    verification_status: 'verified',
+    user_status: 'interested',
+    next_reminder_date: '2026-12-22',
+    confidence: 0.95,
+    profile_fit_verified: true,
+    compensation: 'Level 10',
+    evidence: [],
+    discovered_at: '2026-12-22T10:00:00.000Z',
+    last_verified_at: '2026-12-22T10:00:00.000Z',
+    last_reminded_at: null,
+    reminder_state: {},
+    archived: false,
+  };
+
+  const report = buildBriefingReportFromData({
+    opportunities: [sampleOpp],
+    latestScan: {
+      id: 'scan-1',
+      trigger_type: 'import',
+      status: 'completed',
+      started_at: '2026-12-22T10:00:00.000Z',
+      completed_at: '2026-12-22T10:01:00.000Z',
+      sources_scanned: 128,
+      records_added: 138,
+      records_updated: 0,
+      duplicates_skipped: 0,
+      failed_sources: [],
+      error_message: null,
+      summary: {},
+    },
+    recentChanges: [],
+    now: new Date('2026-12-22T08:00:00+05:30'),
+  });
+
+  assert.equal(report.newOpportunities.count, 0);
+  assert.equal(report.newOpportunities.emptyMessage, BRIEFING_ZERO_NEW_MESSAGE);
+  assert.equal(report.deadlineAlerts.closingIn3Days.length, 1);
+  assert.equal(report.upcomingExams.in7Days.length, 1);
+  assert.equal(report.personalizedOpportunities.eceMatches.length, 1);
+  assert.equal(nextActionableDate(sampleOpp, '2026-12-22')?.date, '2026-12-24');
+});
