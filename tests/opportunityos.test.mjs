@@ -21,8 +21,13 @@ import {
   toIso,
   verifyOfficialAtsPosting,
 } from '../lib/verification.ts';
-import { chunkDomainClauses } from '../lib/discovery.ts';
-import { OFFICIAL_DOMAINS } from '../lib/sources.ts';
+import {
+  chunkDomainClauses,
+  extractPortalNoticeLinks,
+  isPrimaryCategory,
+  verifyGsocProgramPayload,
+} from '../lib/discovery.ts';
+import { OFFICIAL_DOMAINS, OFFICIAL_PORTAL_FEEDS } from '../lib/sources.ts';
 import {
   BRIEFING_ZERO_NEW_MESSAGE,
   buildBriefingReportFromData,
@@ -280,4 +285,49 @@ test('keyless official ATS and portal verifiers enforce India/Remote, entry-leve
     officialHomeDomain: 'canonical.com',
   });
   assert.equal(rejectedSales, null);
+});
+
+test('primary discovery prioritizes govt, open source, and pg entrance portals ahead of secondary jobs', () => {
+  assert.equal(isPrimaryCategory('government_job'), true);
+  assert.equal(isPrimaryCategory('open_source'), true);
+  assert.equal(isPrimaryCategory('pg_entrance'), true);
+  assert.equal(isPrimaryCategory('psu'), true);
+  assert.equal(isPrimaryCategory('full_time'), false);
+  assert.equal(isPrimaryCategory('internship'), false);
+
+  assert.ok(OFFICIAL_PORTAL_FEEDS.some((f) => f.category === 'government_job' && f.url.includes('upsc.gov.in')));
+  assert.ok(OFFICIAL_PORTAL_FEEDS.some((f) => f.category === 'pg_entrance' && f.url.includes('gate2027.iitm.ac.in')));
+  assert.ok(OFFICIAL_PORTAL_FEEDS.some((f) => f.kind === 'gsoc_api'));
+
+  const gsocVerified = verifyGsocProgramPayload(
+    {
+      name: '2027',
+      slug: '2027',
+      phase: 'program_announce',
+      milestones: [
+        { name: 'contributor_proposals_open', datetime: '2027-03-15T18:00:00Z' },
+        { name: 'proposal_deadline', datetime: '2027-03-30T18:00:00Z' },
+        { name: 'project_work_start', datetime: '2027-05-24T18:00:00Z' },
+        { name: 'program_end', datetime: '2027-11-10T18:00:00Z' },
+      ],
+    },
+    'https://summerofcode.withgoogle.com/api/program/2027/'
+  );
+  assert.ok(gsocVerified);
+  assert.equal(gsocVerified.title, 'Google Summer of Code (GSoC) 2027');
+  assert.equal(gsocVerified.category, 'open_source');
+  assert.equal(gsocVerified.application_open_date, '2027-03-15');
+  assert.equal(gsocVerified.application_deadline, '2027-03-30');
+  assert.equal(gsocVerified.dates_verified, true);
+
+  const samplePortalHtml = `
+    <header><nav><a href="/apply">Apply Online</a><a href="/centers">Exam Centers</a></nav></header>
+    <main>
+      <a href="/Advt2027.html">Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment</a>
+      <a href="/schedule.html">GATE 2027 Examination Schedule and Notification Details</a>
+    </main>
+  `;
+  const links = extractPortalNoticeLinks('https://www.isro.gov.in/Careers.html', samplePortalHtml);
+  assert.equal(links.length, 2);
+  assert.equal(links[0].url, 'https://www.isro.gov.in/Advt2027.html');
 });

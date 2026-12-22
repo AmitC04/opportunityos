@@ -20,6 +20,7 @@ import {
   fetchOfficialPage,
   parseAndVerify,
   stripHtmlToText,
+  toIso,
   verifyOfficialAtsPosting,
   type VerifiedOpportunity,
 } from './verification';
@@ -28,7 +29,59 @@ const DOMAIN_BATCH_SIZE = 8;
 const CONCURRENCY = 5;
 const DISCOVERY_BUDGET_MS = 28000;
 const LOCK_STALE_MS = 3 * 60 * 1000;
-const MAX_REFRESH_PER_RUN = 10;
+const MAX_REFRESH_PER_RUN = 12;
+const MAX_PRIMARY_PORTALS_PER_RUN = 18;
+const MAX_SECONDARY_ATS_FEEDS_PER_RUN = 6;
+const MAX_SECONDARY_NEW_PER_RUN = 3;
+
+const PRIMARY_CATEGORIES = new Set<Category>([
+  'government_job',
+  'psu',
+  'pg_entrance',
+  'open_source',
+  'fellowship',
+  'research',
+  'scholarship',
+]);
+
+export function isPrimaryCategory(category: Category): boolean {
+  return PRIMARY_CATEGORIES.has(category);
+}
+
+/**
+ * Selects a balanced slice across primary categories so Govt Jobs, GSoC-like Open Source,
+ * PG Entrance Exams, PSUs, and Research portals are represented on every scan.
+ */
+function selectBalancedPrimaryFeeds<T extends { category: Category }>(feeds: T[], limit: number, rotationSeed: number): T[] {
+  const rotated = [
+    ...feeds.slice(rotationSeed % Math.max(1, feeds.length)),
+    ...feeds.slice(0, rotationSeed % Math.max(1, feeds.length)),
+  ];
+  const buckets = new Map<Category, T[]>();
+  for (const item of rotated) {
+    const list = buckets.get(item.category) || [];
+    list.push(item);
+    buckets.set(item.category, list);
+  }
+  const picked: T[] = [];
+  const order: Category[] = ['government_job', 'open_source', 'pg_entrance', 'psu', 'fellowship', 'research', 'scholarship'];
+  while (picked.length < limit) {
+    let addedInRound = false;
+    for (const cat of order) {
+      if (picked.length >= limit) break;
+      const q = buckets.get(cat);
+      if (q && q.length > 0) {
+        const next = q.shift();
+        if (next) {
+          picked.push(next);
+          addedInRound = true;
+        }
+      }
+    }
+    if (!addedInRound) break;
+  }
+  return picked;
+}
 
 export type DiscoveryResult = {
   scanRunId: string | null;
@@ -258,7 +311,7 @@ async function upsertVerifiedCandidate(params: {
   }
 }
 
-async function fetchAtsFeedCandidates(feed: AtsCareerFeed): Promise<VerifiedOpportunity[]> {
+async function fetchAtsFeedCandidates(feed: AtsCareerFeed, maxCandidates = 1): Promise<VerifiedOpportunity[]> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5500);
   try {
@@ -283,7 +336,7 @@ async function fetchAtsFeedCandidates(feed: AtsCareerFeed): Promise<VerifiedOppo
 
     const verifiedList: VerifiedOpportunity[] = [];
     for (const item of rawList) {
-      if (verifiedList.length >= 4) break; // cap per company per scan so no single employer floods dashboard
+      if (verifiedList.length >= maxCandidates) break;
       const title = String(item.title || item.text || '').trim();
       const loc =
         typeof (item.location as { name?: string })?.name === 'string'
@@ -316,6 +369,86 @@ async function fetchAtsFeedCandidates(feed: AtsCareerFeed): Promise<VerifiedOppo
   }
 }
 
+export function verifyGsocProgramPayload(json: Record<string, unknown>, apiUrl: string): VerifiedOpportunity | null {
+  const slug = String(json.slug || json.name || '2027').trim();
+  const yearMatch = slug.match(/202\d/);
+  const cycleYear = yearMatch ? yearMatch[0] : '2027';
+  const milestones = Array.isArray(json.milestones) ? (json.milestones as Array<Record<string, unknown>>) : [];
+  if (!milestones.length) return null;
+
+  const findMilestoneDate = (name: string): string | null => {
+    const found = milestones.find((m) => String(m.name || '') === name && typeof m.datetime === 'string');
+    if (!found || typeof found.datetime !== 'string') return null;
+    const parsed = new Date(found.datetime);
+    if (Number.isNaN(parsed.getTime())) return toIso(found.datetime.slice(0, 10));
+    return todayInIST(parsed);
+  };
+
+  const openDate = findMilestoneDate('contributor_proposals_open');
+  const deadline = findMilestoneDate('proposal_deadline');
+  const startDate = findMilestoneDate('project_work_start');
+  const endDate = findMilestoneDate('program_end');
+  if (!openDate && !deadline) return null;
+
+  const today = todayInIST();
+  const status = deadline && deadline < today ? 'closed' : 'verified';
+
+  return {
+    title: `Google Summer of Code (GSoC) ${cycleYear}`,
+    category: 'open_source',
+    subcategory: 'Global Open Source Fellowship',
+    organization: 'Google Open Source',
+    cycle_year: cycleYear,
+    summary: `Official GSoC ${cycleYear} contributor timeline synced from summerofcode.withgoogle.com (${String(json.phase || 'active')}).`,
+    eligibility_summary: 'Open to 18+ students and beginner open-source contributors worldwide (B.Tech ECE 2027 eligible).',
+    eligibility_criteria: '18+ age, eligible open-source beginner/student contributors worldwide.',
+    branch_eligibility: 'All branches (CS / ECE / Embedded / AI-ML / Open Source)',
+    graduation_year_eligibility: '2027 batch & all eligible open-source contributors',
+    location_mode: 'Remote / Worldwide',
+    physical_test_required: false,
+    source_url: 'https://developers.google.com/open-source/gsoc/timeline',
+    official_notification_url: 'https://developers.google.com/open-source/gsoc/timeline',
+    official_application_url: 'https://summerofcode.withgoogle.com/',
+    application_open_date: openDate,
+    application_deadline: deadline,
+    exam_date: null,
+    result_date: findMilestoneDate('project_announce_public'),
+    programme_start_date: startDate,
+    programme_end_date: endDate,
+    date_notes: `Verified via Google Summer of Code ${cycleYear} API (${apiUrl})`,
+    date_status: openDate && deadline ? 'confirmed' : 'tentative',
+    dates_verified: true,
+    verification_status: status,
+    confidence: 0.98,
+    profile_fit_verified: true,
+    compensation: 'Stipend paid in USD milestones (country-tiered)',
+    evidence: [
+      {
+        field: 'gsoc_official_api',
+        quote: `GSoC ${cycleYear}: contributor_proposals_open=${openDate || 'TBD'}, proposal_deadline=${deadline || 'TBD'}`,
+      },
+    ],
+  };
+}
+
+async function fetchGsocApiCandidate(apiUrl: string): Promise<VerifiedOpportunity | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(apiUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0', Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const json = (await response.json()) as Record<string, unknown>;
+    return verifyGsocProgramPayload(json, apiUrl);
+  } catch (error) {
+    clearTimeout(timer);
+    throw error;
+  }
+}
+
 function parsePibRssItems(xml: string): Array<{ title: string; link: string; description: string }> {
   const items: Array<{ title: string; link: string; description: string }> = [];
   const itemRegex = /<item>([\s\S]*?)<\/item>/gi;
@@ -338,18 +471,31 @@ function parsePibRssItems(xml: string): Array<{ title: string; link: string; des
   return items.slice(0, 6);
 }
 
-function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Array<{ url: string; label: string }> {
+export function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Array<{ url: string; label: string }> {
   const links: Array<{ url: string; label: string }> = [];
   const seen = new Set<string>();
+  const bodyOnly = rawHtml
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<header[\s\S]*?<\/header>/gi, ' ')
+    .replace(/<footer[\s\S]*?<\/footer>/gi, ' ');
   const anchorRegex = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
 
-  while ((match = anchorRegex.exec(rawHtml)) !== null && links.length < 4) {
+  while ((match = anchorRegex.exec(bodyOnly)) !== null && links.length < 6) {
     const href = match[1].trim();
     const label = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-    if (!href || href.startsWith('#') || href.startsWith('javascript:') || label.length < 10) continue;
+    if (!href || href === '#' || href.startsWith('#') || href.startsWith('javascript:') || label.length < 16) continue;
     if (
-      !/\b(recruitment|notification|advertisement|apply|admission|fellowship|scholarship|internship|summer|2027|exam|schedule|calendar)\b/i.test(
+      /^(apply\s*online|read\s*more|exam\s*centers?|recruitment\s*calendar|home|click\s*here|view\s*all|status\s*of\s*recruitment\s*cases|online\s*recruitment\s*application)/i.test(
+        label
+      )
+    ) {
+      continue;
+    }
+    if (
+      !/\b(recruitment|notification|advertisement|advt|admission|fellowship|mentorship|scholarship|internship|summer|winter|2027|2026|exam(?:ination)?|schedule|calendar|timeline|gsoc|gate|jam|cuet|upsc|ssc|ibps)\b/i.test(
         label
       )
     ) {
@@ -410,10 +556,20 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
     if (row.official_notification_url) byUrl.set(cleanTrackingUrl(row.official_notification_url), row);
   }
 
-  // Phase 1: Monitor existing open/tentative records (live status, dates, and official site checks)
-  const candidatesToRefresh = existingRows
-    .filter((row) => row.verification_status !== 'closed')
-    .slice(0, MAX_REFRESH_PER_RUN);
+  // Phase 1: Monitor existing open/tentative records (Primary categories first: Govt, PSU, PG Entrance, Open Source)
+  const openRows = existingRows.filter((row) => row.verification_status !== 'closed');
+  openRows.sort((a, b) => {
+    const pa = isPrimaryCategory(a.category) ? 0 : 1;
+    const pb = isPrimaryCategory(b.category) ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    return (a.last_verified_at || '').localeCompare(b.last_verified_at || '');
+  });
+  const refreshPool = openRows.slice(0, Math.min(openRows.length, 36));
+  const rotationOffset = refreshPool.length ? (new Date().getUTCDate() * 24 + new Date().getUTCHours()) % refreshPool.length : 0;
+  const candidatesToRefresh = [
+    ...refreshPool.slice(rotationOffset),
+    ...refreshPool.slice(0, rotationOffset),
+  ].slice(0, MAX_REFRESH_PER_RUN);
 
   const uniqueRefreshMap = new Map<string, { url: string; rows: Opportunity[] }>();
   for (const row of candidatesToRefresh) {
@@ -504,37 +660,39 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
     }
   });
 
-  // Phase 2: Keyless Official Tech Career ATS Boards (Internship + Full-Time + ECE/Embedded + AI/ML/Data + Research)
-  await runPool(ATS_CAREER_FEEDS, CONCURRENCY, async (feed) => {
-    if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.65) return;
+  // Phase 2 (PRIMARY): Official Govt Jobs, PSUs, GSoC-like Open Source Programs, PG Entrance, Research & Scholarships
+  const dayRotation = new Date().getUTCDate() * 24 + new Date().getUTCHours();
+  const alwaysRunFeeds = OFFICIAL_PORTAL_FEEDS.filter((f) => f.kind === 'gsoc_api');
+  const htmlAndRssFeeds = selectBalancedPrimaryFeeds(
+    OFFICIAL_PORTAL_FEEDS.filter((f) => f.kind !== 'gsoc_api'),
+    MAX_PRIMARY_PORTALS_PER_RUN,
+    dayRotation
+  );
+  const primaryPortalsToScan = [...alwaysRunFeeds, ...htmlAndRssFeeds];
+
+  await runPool(primaryPortalsToScan, CONCURRENCY, async (portal) => {
+    if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.72) return;
     result.sourcesScanned++;
-    try {
-      const candidates = await fetchAtsFeedCandidates(feed);
-      for (const verified of candidates) {
-        await upsertVerifiedCandidate({
-          verified,
-          domain: feed.officialHomeDomain,
-          today,
-          byDedupeKey,
-          byUrl,
-          result,
-        });
+
+    if (portal.kind === 'gsoc_api') {
+      try {
+        const verified = await fetchGsocApiCandidate(portal.url);
+        if (verified) {
+          await upsertVerifiedCandidate({
+            verified,
+            domain: 'developers.google.com',
+            today,
+            byDedupeKey,
+            byUrl,
+            result,
+          });
+        }
+      } catch (error) {
+        result.failedSources.push(`${portal.url} (${error instanceof Error ? error.message : String(error)})`);
       }
-    } catch (error) {
-      result.failedSources.push(`${feed.organization} Careers (${error instanceof Error ? error.message : String(error)})`);
+      return;
     }
-  });
 
-  // Phase 3: Keyless Official Govt / PSU / PG / Research / Scholarship / Open-Source Portals & PIB RSS Crawler
-  const dayRotation = new Date().getUTCDate();
-  const rotatedPortals = [
-    ...OFFICIAL_PORTAL_FEEDS.slice(dayRotation % OFFICIAL_PORTAL_FEEDS.length),
-    ...OFFICIAL_PORTAL_FEEDS.slice(0, dayRotation % OFFICIAL_PORTAL_FEEDS.length),
-  ].slice(0, 12);
-
-  await runPool(rotatedPortals, CONCURRENCY, async (portal) => {
-    if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.9) return;
-    result.sourcesScanned++;
     const page = await fetchOfficialPage(portal.url, { maxAttempts: 1, timeoutMs: 4500 });
     if (!page.ok) {
       result.failedSources.push(`${portal.url} (${page.error || `HTTP ${page.status}`})`);
@@ -574,9 +732,9 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
       return;
     }
 
-    // Crawl newly linked recruitment / admission notices from official portal home/notices pages
+    // Crawl newly linked recruitment / admission notices from official portal body content
     const noticeLinks = extractPortalNoticeLinks(page.finalUrl || portal.url, page.rawHtml);
-    for (const noticeLink of noticeLinks.slice(0, 2)) {
+    for (const noticeLink of noticeLinks.slice(0, 3)) {
       if (byUrl.has(noticeLink.url)) {
         result.skipped++;
         continue;
@@ -605,6 +763,36 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
           result,
         });
       }
+    }
+  });
+
+  // Phase 3 (SECONDARY): Private Tech Jobs & Internships from verified company ATS boards (strictly throttled)
+  const secondaryFeeds = [
+    ...ATS_CAREER_FEEDS.slice(dayRotation % ATS_CAREER_FEEDS.length),
+    ...ATS_CAREER_FEEDS.slice(0, dayRotation % ATS_CAREER_FEEDS.length),
+  ].slice(0, MAX_SECONDARY_ATS_FEEDS_PER_RUN);
+  let secondaryAddedCount = 0;
+
+  await runPool(secondaryFeeds, CONCURRENCY, async (feed) => {
+    if (secondaryAddedCount >= MAX_SECONDARY_NEW_PER_RUN || Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.88) return;
+    result.sourcesScanned++;
+    try {
+      const candidates = await fetchAtsFeedCandidates(feed, 1);
+      for (const verified of candidates) {
+        if (secondaryAddedCount >= MAX_SECONDARY_NEW_PER_RUN) break;
+        const addedBefore = result.added;
+        await upsertVerifiedCandidate({
+          verified,
+          domain: feed.officialHomeDomain,
+          today,
+          byDedupeKey,
+          byUrl,
+          result,
+        });
+        if (result.added > addedBefore) secondaryAddedCount++;
+      }
+    } catch (error) {
+      result.failedSources.push(`${feed.organization} Careers (${error instanceof Error ? error.message : String(error)})`);
     }
   });
 

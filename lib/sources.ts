@@ -37,7 +37,7 @@ export const OFFICIAL_DOMAINS: Record<Category, string[]> = {
   open_source: [
     'summerofcode.withgoogle.com', 'developers.google.com', 'lfx.linuxfoundation.org', 'mentorship.lfx.linuxfoundation.org',
     'mentorship.linuxfoundation.org', 'linuxfoundation.org', 'outreachy.org', 'mlh.io', 'fellowship.mlh.com', 'riscv.org',
-    'kde.org', 'mentorship.kde.org', 'hacktoberfest.com', 'eclipse.org', 'apertus.org',
+    'kde.org', 'mentorship.kde.org', 'season.kde.org', 'hacktoberfest.com', 'eclipse.org', 'apertus.org',
     'winter-of-code-6.tech', 'woc6.devfolio.co', 'gssoc.girlscript.org', 'openssf.org',
     'summer.haskell.org', 'bitshala.org',
   ],
@@ -79,40 +79,63 @@ export type OfficialPortalFeed = {
   category: Category;
   subcategory: string;
   url: string;
-  kind: 'portal_html' | 'pib_rss';
+  kind: 'portal_html' | 'pib_rss' | 'gsoc_api';
   cycleYear?: string;
 };
 
+// Primary discovery sources: Government Jobs, PSUs, GSoC-like Open Source, PG Entrance, Research & Scholarships
 export const OFFICIAL_PORTAL_FEEDS: OfficialPortalFeed[] = [
-  // Government
-  { organization: 'Press Information Bureau (GoI)', category: 'government_job', subcategory: 'Central Govt Recruitment Releases', url: 'https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3', kind: 'pib_rss' },
+  // Government Jobs (Central, UPSC, SSC, Banking, Regulatory, Technical & State PSCs)
+  { organization: 'Union Public Service Commission (UPSC)', category: 'government_job', subcategory: 'Central Civil / Engineering / Technical', url: 'https://upsc.gov.in/examinations/active-exams', kind: 'portal_html' },
+  { organization: 'Union Public Service Commission (UPSC)', category: 'government_job', subcategory: 'Central Recruitment Notices', url: 'https://upsc.gov.in/whats-new', kind: 'portal_html' },
   { organization: 'Staff Selection Commission (SSC)', category: 'government_job', subcategory: 'Central SSC', url: 'https://ssc.gov.in/', kind: 'portal_html' },
-  { organization: 'Reserve Bank of India (RBI)', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://opportunities.rbi.org.in/', kind: 'portal_html' },
-  { organization: 'State Bank of India (SBI)', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://sbi.bank.in/web/careers', kind: 'portal_html' },
+  { organization: 'Institute of Banking Personnel Selection (IBPS)', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://www.ibps.in/', kind: 'portal_html' },
+  { organization: 'Reserve Bank of India (RBI)', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://opportunities.rbi.org.in/Scripts/vacancies.aspx', kind: 'portal_html' },
+  { organization: 'State Bank of India (SBI)', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://sbi.bank.in/web/careers/current-openings', kind: 'portal_html' },
   { organization: 'SEBI', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://www.sebi.gov.in/sebiweb/about/AboutAction.do?doVacancies=yes', kind: 'portal_html' },
-  { organization: 'Tamil Nadu PSC (TNPSC)', category: 'government_job', subcategory: 'State PSC (Tamil Nadu)', url: 'https://www.tnpsc.gov.in/DynamicPortals/AnnualPlanner/AnnualPlanner.aspx', kind: 'portal_html' },
+  { organization: 'NABARD', category: 'government_job', subcategory: 'Banking & Regulatory', url: 'https://www.nabard.org/careers-notices1.aspx?cid=693&id=26', kind: 'portal_html' },
+  { organization: 'C-DAC', category: 'government_job', subcategory: 'Central Technical', url: 'https://www.cdac.in/index.aspx?id=job_opportunity', kind: 'portal_html' },
   { organization: 'NIELIT / MeitY', category: 'government_job', subcategory: 'Central Technical', url: 'https://www.nielit.gov.in/recruitments', kind: 'portal_html' },
-  // PSU
-  { organization: 'BARC (OCES/DGFS)', category: 'psu', subcategory: 'Scientific Officer Group A', url: 'https://www.barcocesexam.in/', kind: 'portal_html' },
-  { organization: 'ISRO', category: 'psu', subcategory: 'Central R&D Technical', url: 'https://www.isro.gov.in/Careers.html', kind: 'portal_html' },
-  { organization: 'DRDO (RAC)', category: 'psu', subcategory: 'Central R&D Technical', url: 'https://rac.gov.in/index.php?lang=en&id=0', kind: 'portal_html' },
-  { organization: 'BHEL', category: 'psu', subcategory: 'PSU Technical', url: 'https://careers.bhel.in/', kind: 'portal_html' },
-  { organization: 'POWERGRID', category: 'psu', subcategory: 'PSU Technical', url: 'https://www.powergrid.in/en/job-opportunities', kind: 'portal_html' },
-  { organization: 'NPCIL', category: 'psu', subcategory: 'PSU Technical', url: 'https://www.npcilcareers.co.in/MainSiten/default.aspx', kind: 'portal_html' },
-  // PG Entrance
-  { organization: 'IIT Madras (GATE 2027)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MS / PSU', url: 'https://gate2027.iitm.ac.in/', kind: 'portal_html' },
-  { organization: 'National Testing Agency (CMAT)', category: 'pg_entrance', subcategory: 'MBA / PGDM', url: 'https://cmat.nta.nic.in/', kind: 'portal_html' },
-  { organization: 'National Testing Agency (CUET-PG)', category: 'pg_entrance', subcategory: 'MSc / MBA / Central PG', url: 'https://exams.nta.nic.in/cuet-pg/', kind: 'portal_html' },
-  { organization: 'IIIT Hyderabad', category: 'pg_entrance', subcategory: 'M.Tech / MS Research', url: 'https://pgadmissions.iiit.ac.in/', kind: 'portal_html' },
-  { organization: 'BITS Pilani (HD & BAAT)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MBA', url: 'https://www.bitsadmission.com/HD/hd.html', kind: 'portal_html' },
-  { organization: 'Chennai Mathematical Institute (CMI)', category: 'pg_entrance', subcategory: 'MSc / Data Science / CS', url: 'https://www.cmi.ac.in/admissions/', kind: 'portal_html' },
-  // Open source & Fellowships
+  { organization: 'Tamil Nadu PSC (TNPSC)', category: 'government_job', subcategory: 'State PSC (Tamil Nadu)', url: 'https://www.tnpsc.gov.in/', kind: 'portal_html' },
+  { organization: 'Uttar Pradesh PSC (UPPSC)', category: 'government_job', subcategory: 'State PSC', url: 'https://uppsc.up.nic.in/', kind: 'portal_html' },
+  { organization: 'Kerala PSC', category: 'government_job', subcategory: 'State PSC', url: 'https://www.keralapsc.gov.in/notifications', kind: 'portal_html' },
+  { organization: 'Press Information Bureau (GoI)', category: 'government_job', subcategory: 'Central Govt Recruitment Releases', url: 'https://pib.gov.in/RssMain.aspx?ModId=6&Lang=1&Regid=3', kind: 'pib_rss' },
+
+  // GSoC-like Open Source Programs, Competitions & Fellowships
+  { organization: 'Google Open Source', category: 'open_source', subcategory: 'Global Open Source Fellowship', url: 'https://summerofcode.withgoogle.com/api/program/2027/', kind: 'gsoc_api', cycleYear: '2027' },
   { organization: 'Google Open Source (GSoC)', category: 'open_source', subcategory: 'Global Open Source Fellowship', url: 'https://developers.google.com/open-source/gsoc/timeline', kind: 'portal_html' },
   { organization: 'Linux Foundation (LFX)', category: 'open_source', subcategory: 'Open Source Mentorship', url: 'https://mentorship.linuxfoundation.org/', kind: 'portal_html' },
   { organization: 'Major League Hacking (MLH)', category: 'fellowship', subcategory: 'Open Source / Software Engineering', url: 'https://fellowship.mlh.com/programs/open-source', kind: 'portal_html' },
   { organization: 'RISC-V International', category: 'open_source', subcategory: 'Hardware / Embedded / Open Source', url: 'https://riscv.org/community/mentorship/', kind: 'portal_html' },
   { organization: 'Outreachy', category: 'fellowship', subcategory: 'Paid Open Source Internship', url: 'https://www.outreachy.org/', kind: 'portal_html' },
-  // Scholarships & Research
+  { organization: 'KDE Community (Season of KDE)', category: 'open_source', subcategory: 'Open Source Mentorship', url: 'https://season.kde.org/', kind: 'portal_html' },
+  { organization: 'GirlScript Foundation (GSSoC)', category: 'open_source', subcategory: 'Open Source Program', url: 'https://gssoc.girlscript.org/', kind: 'portal_html' },
+  { organization: 'Winter of Code', category: 'open_source', subcategory: 'Open Source Program', url: 'https://www.winter-of-code-6.tech/', kind: 'portal_html' },
+  { organization: 'Hacktoberfest', category: 'open_source', subcategory: 'Open Source Competition', url: 'https://hacktoberfest.com/', kind: 'portal_html' },
+  { organization: 'Haskell.org (Summer of Haskell)', category: 'open_source', subcategory: 'Open Source Mentorship', url: 'https://summer.haskell.org/', kind: 'portal_html' },
+  { organization: 'OpenSSF', category: 'fellowship', subcategory: 'Open Source Security Mentorship', url: 'https://openssf.org/', kind: 'portal_html' },
+
+  // PG Entrance Examinations (M.Tech / ME / MS / MSc / MBA)
+  { organization: 'IIT Madras (GATE 2027)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MS / PSU', url: 'https://gate2027.iitm.ac.in/', kind: 'portal_html' },
+  { organization: 'IIT Kharagpur (JAM 2027)', category: 'pg_entrance', subcategory: 'MSc / Joint M.Tech / PhD', url: 'https://jam.iitkgp.ac.in/', kind: 'portal_html' },
+  { organization: 'National Testing Agency (CUET-PG)', category: 'pg_entrance', subcategory: 'MSc / MBA / Central PG', url: 'https://exams.nta.nic.in/cuet-pg/', kind: 'portal_html' },
+  { organization: 'National Testing Agency (CMAT)', category: 'pg_entrance', subcategory: 'MBA / PGDM', url: 'https://cmat.nta.nic.in/', kind: 'portal_html' },
+  { organization: 'XLRI (XAT)', category: 'pg_entrance', subcategory: 'MBA / PGDM', url: 'https://xatonline.in/', kind: 'portal_html' },
+  { organization: 'IIIT Hyderabad (PGEE)', category: 'pg_entrance', subcategory: 'M.Tech / MS Research', url: 'https://pgadmissions.iiit.ac.in/', kind: 'portal_html' },
+  { organization: 'BITS Pilani (HD & BAAT)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MBA', url: 'https://www.bitsadmission.com/HD/hd.html', kind: 'portal_html' },
+  { organization: 'ISI Kolkata', category: 'pg_entrance', subcategory: 'M.Tech CS / CrS / Research', url: 'https://admission.isical.ac.in/', kind: 'portal_html' },
+  { organization: 'Chennai Mathematical Institute (CMI)', category: 'pg_entrance', subcategory: 'MSc / Data Science / CS', url: 'https://www.cmi.ac.in/admissions/', kind: 'portal_html' },
+  { organization: 'JEST Consortium', category: 'pg_entrance', subcategory: 'MSc / Integrated PhD', url: 'https://www.jest.org.in/', kind: 'portal_html' },
+  { organization: 'Karnataka Examinations Authority (PGCET)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MBA', url: 'https://cetonline.karnataka.gov.in/kea/', kind: 'portal_html' },
+
+  // PSUs (GATE / Direct Technical Officers)
+  { organization: 'BARC (OCES/DGFS)', category: 'psu', subcategory: 'Scientific Officer Group A', url: 'https://www.barcocesexam.in/', kind: 'portal_html' },
+  { organization: 'ISRO', category: 'psu', subcategory: 'Central R&D Technical', url: 'https://www.isro.gov.in/Careers.html', kind: 'portal_html' },
+  { organization: 'DRDO (RAC)', category: 'psu', subcategory: 'Central R&D Technical', url: 'https://rac.gov.in/index.php?lang=en&id=0', kind: 'portal_html' },
+  { organization: 'POWERGRID', category: 'psu', subcategory: 'PSU Technical', url: 'https://www.powergrid.in/en/job-opportunities', kind: 'portal_html' },
+  { organization: 'NPCIL', category: 'psu', subcategory: 'PSU Technical', url: 'https://www.npcilcareers.co.in/MainSiten/default.aspx', kind: 'portal_html' },
+
+  // Scholarships & Academic Research Programs
   { organization: 'National Scholarship Portal (GoI)', category: 'scholarship', subcategory: 'Central Scholarship', url: 'https://scholarships.gov.in/', kind: 'portal_html' },
   { organization: 'University Grants Commission (UGC)', category: 'scholarship', subcategory: 'Higher Education Scholarship & Fellowship', url: 'https://www.ugc.gov.in/', kind: 'portal_html' },
   { organization: 'NBHM (DAE)', category: 'scholarship', subcategory: 'Mathematics / Research Scholarship', url: 'https://nbhmexam.puchd.ac.in/', kind: 'portal_html' },
@@ -154,10 +177,10 @@ export const SEARCH_JOBS: Array<{ category: Category; query: string }> = [
   { category: 'pg_entrance', query: 'India 2027 MTech MS MBA MSc entrance exam application dates' },
   { category: 'open_source', query: '2027 open source mentorship fellowship program application dates' },
   { category: 'fellowship', query: '2027 coding fellowship mentorship software engineering stipend application dates' },
+  { category: 'research', query: 'India 2027 summer research internship programme IIT IISc IIIT dates' },
+  { category: 'scholarship', query: 'India 2027 scholarship fellowship grant undergraduate postgraduate application' },
   { category: 'internship', query: 'India 2027 software engineering AI ML ECE research internship careers' },
   { category: 'full_time', query: 'India 2027 graduate engineer software developer entry level hiring' },
-  { category: 'scholarship', query: 'India 2027 scholarship fellowship grant undergraduate postgraduate application' },
-  { category: 'research', query: 'India 2027 summer research internship programme IIT IISc IIIT dates' },
 ];
 
 export function domainFor(url: string): string | null {
