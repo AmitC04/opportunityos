@@ -26,7 +26,7 @@ import {
 } from './verification';
 
 const DOMAIN_BATCH_SIZE = 8;
-const CONCURRENCY = 5;
+const CONCURRENCY = 4;
 const DISCOVERY_BUDGET_MS = 35000;
 const LOCK_STALE_MS = 3 * 60 * 1000;
 const MAX_REFRESH_PER_RUN = 12;
@@ -592,7 +592,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
     if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.35) return;
     result.sourcesScanned++;
 
-    const page = await fetchOfficialPage(entry.url, { maxAttempts: 2, timeoutMs: 7000 });
+    const page = await fetchOfficialPage(entry.url, { maxAttempts: 1, timeoutMs: 6500 });
     if (!page.ok) {
       result.failedSources.push(`${entry.url} (${page.error || `HTTP ${page.status}`})`);
       return;
@@ -701,7 +701,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
       return;
     }
 
-    const page = await fetchOfficialPage(portal.url, { maxAttempts: 2, timeoutMs: 7000 });
+    const page = await fetchOfficialPage(portal.url, { maxAttempts: 1, timeoutMs: 6500 });
     if (!page.ok) {
       result.failedSources.push(`${portal.url} (${page.error || `HTTP ${page.status}`})`);
       return;

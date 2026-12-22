@@ -527,16 +527,16 @@ async function resolveAiaChainForHost(hostname: string, maxHops = 2): Promise<st
 
   const peekAiaUris = () =>
     new Promise<string[]>((resolve) => {
-      const socket = tls.connect(
-        {
-          host: hostname,
-          port: 443,
-          servername: hostname,
-          // Peek AIA URI header only (0 HTTP bytes sent); actual HTTPS connection below still validates rejectUnauthorized: true.
-          rejectUnauthorized: false,
-          secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
-          timeout: 4500,
-        },
+    const socket = tls.connect(
+      {
+        host: hostname,
+        port: 443,
+        servername: hostname,
+        // Peek AIA URI header only (0 HTTP bytes sent); actual HTTPS connection below still validates rejectUnauthorized: true.
+        rejectUnauthorized: false,
+        secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
+        timeout: 4500,
+      },
         () => {
           const uris: string[] = [];
           let current: tls.DetailedPeerCertificate | undefined = socket.getPeerCertificate(true);
@@ -604,6 +604,7 @@ function requestNodeHttpOnce(
     const req = requester(
       targetUrl,
       {
+        family: 4,
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.7',
@@ -732,10 +733,14 @@ async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 7000): P
     } catch (error) {
       clearTimeout(timer);
       lastError = error;
+      const causeCode = (error as { cause?: { code?: string } })?.cause?.code || '';
+      if (causeCode.includes('SSL') || causeCode.includes('CERT') || AIA_MISSING_ISSUER_CODES.has(causeCode)) {
+        break;
+      }
     }
 
     if (attempt < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, 300 * attempt));
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
@@ -755,8 +760,8 @@ export async function fetchOfficialPage(
     return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', rawHtml: '', contentType: '', error: 'Invalid URL' };
   }
 
-  const maxAttempts = options?.maxAttempts ?? 2;
-  const timeoutMs = options?.timeoutMs ?? 7000;
+  const maxAttempts = options?.maxAttempts ?? 1;
+  const timeoutMs = options?.timeoutMs ?? 6500;
 
   try {
     const response = await fetchWithRetry(url, maxAttempts, timeoutMs);
