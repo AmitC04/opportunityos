@@ -7,7 +7,7 @@ import {
   reminderCadenceDays,
   todayInIST,
 } from './dedupe';
-import { sendNotice } from './notify';
+import { sendNotice, type StoredPushSubscription } from './notify';
 import type { Opportunity } from './types';
 
 export type ReminderRunResult = {
@@ -44,21 +44,49 @@ export function formatUrgencyHeading(label: string, title: string, daysLeft: num
   return `${daysLeft} days left: ${title} — ${label}`;
 }
 
+async function runPool<T>(items: T[], concurrency: number, worker: (item: T) => Promise<void>) {
+  let idx = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+      while (idx < items.length) {
+        const current = idx++;
+        await worker(items[current]);
+      }
+    })
+  );
+}
+
 export async function runReminders(): Promise<ReminderRunResult> {
   const client = db();
   const today = todayInIST();
   const nowIso = new Date().toISOString();
 
-  const { data: rows, error } = await client
-    .from('opportunities')
-    .select(
-      'id, title, organization, source_url, official_application_url, verification_status, user_status, archived, application_open_date, application_deadline, exam_date, result_date, next_reminder_date, last_reminded_at, reminder_state, date_status'
-    )
-    .eq('archived', false);
+  // Preload active opportunities, push subscriptions, and today's already-sent dedupe keys in parallel
+  const [oppRes, subRes, logRes] = await Promise.all([
+    client
+      .from('opportunities')
+      .select(
+        'id, title, organization, source_url, official_application_url, verification_status, user_status, archived, application_open_date, application_deadline, exam_date, result_date, next_reminder_date, last_reminded_at, reminder_state, date_status'
+      )
+      .eq('archived', false),
+    client.from('push_subscriptions').select('endpoint, subscription'),
+    client
+      .from('notification_logs')
+      .select('dedupe_key')
+      .eq('status', 'sent')
+      .gte('sent_at', new Date(Date.now() - 36 * 3600 * 1000).toISOString()),
+  ]);
 
-  if (error) throw error;
+  if (oppRes.error) throw oppRes.error;
+  if (subRes.error) throw subRes.error;
+  if (logRes.error) throw logRes.error;
 
-  const opportunities = (rows || []) as unknown as Opportunity[];
+  const opportunities = (oppRes.data || []) as unknown as Opportunity[];
+  const preloadedSubs = (subRes.data || []) as StoredPushSubscription[];
+  const sentDedupeKeys = new Set(
+    (logRes.data || []).map((r) => String(r.dedupe_key || '')).filter(Boolean)
+  );
+
   const result: ReminderRunResult = {
     checked: opportunities.length,
     due: 0,
@@ -68,13 +96,12 @@ export async function runReminders(): Promise<ReminderRunResult> {
     errors: [],
   };
 
-  for (const opp of opportunities) {
+  await runPool(opportunities, 6, async (opp) => {
     const state: Record<string, string> = { ...(opp.reminder_state || {}) };
     let stateMutated = false;
 
     if (isEligibleForReminders(opp)) {
       for (const spec of DATE_SPECS) {
-        // Stop application open/deadline reminders once applied or closed, while keeping exam/result reminders active
         if (
           (spec.field === 'application_deadline' || spec.field === 'application_open_date') &&
           (opp.user_status === 'applied' || opp.verification_status === 'closed')
@@ -127,6 +154,8 @@ export async function runReminders(): Promise<ReminderRunResult> {
             notificationType: 'reminder',
             dedupeKey,
             opportunityId: opp.id,
+            preloadedSubs,
+            sentDedupeKeys,
           }
         );
 
@@ -180,7 +209,7 @@ export async function runReminders(): Promise<ReminderRunResult> {
         result.recalculated++;
       }
     }
-  }
+  });
 
   return result;
 }

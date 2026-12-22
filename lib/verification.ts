@@ -167,11 +167,11 @@ export function compensationBelowTarget(
   return false;
 }
 
-async function fetchWithRetry(url: string, maxAttempts = 2): Promise<Response> {
+async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 6000): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(url, {
         headers: {
@@ -194,13 +194,13 @@ async function fetchWithRetry(url: string, maxAttempts = 2): Promise<Response> {
     }
 
     if (attempt < maxAttempts) {
-      await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      await new Promise((resolve) => setTimeout(resolve, 400 * attempt));
     }
   }
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-export async function fetchOfficialPage(rawUrl: string): Promise<PageFetchResult> {
+export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?: number; timeoutMs?: number }): Promise<PageFetchResult> {
   const url = cleanTrackingUrl(rawUrl);
   try {
     const parsed = new URL(url);
@@ -212,7 +212,7 @@ export async function fetchOfficialPage(rawUrl: string): Promise<PageFetchResult
   }
 
   try {
-    const response = await fetchWithRetry(url, 2);
+    const response = await fetchWithRetry(url, options?.maxAttempts ?? 2, options?.timeoutMs ?? 6000);
     const contentType = response.headers.get('content-type') || '';
 
     if (!response.ok) {

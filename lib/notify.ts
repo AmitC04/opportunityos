@@ -10,10 +10,17 @@ export type Notice = {
 
 export type NotifyChannel = 'web_push' | 'email' | 'telegram';
 
+export type StoredPushSubscription = {
+  endpoint: string;
+  subscription: webpush.PushSubscription;
+};
+
 export type NotifyOptions = {
   notificationType?: 'reminder' | 'daily_briefing' | 'date_change' | 'test';
   dedupeKey?: string | null;
   opportunityId?: string | null;
+  preloadedSubs?: StoredPushSubscription[];
+  sentDedupeKeys?: Set<string>;
 };
 
 export type ChannelResult = {
@@ -30,8 +37,12 @@ function sanitizeDetail(raw: string): string {
     .slice(0, 180);
 }
 
-async function isChannelAlreadySent(channelDedupeKey: string | null): Promise<boolean> {
+async function isChannelAlreadySent(
+  channelDedupeKey: string | null,
+  sentDedupeKeys?: Set<string>
+): Promise<boolean> {
   if (!channelDedupeKey) return false;
+  if (sentDedupeKeys) return sentDedupeKeys.has(channelDedupeKey);
   try {
     const { data } = await db()
       .from('notification_logs')
@@ -89,7 +100,7 @@ export async function sendNotice(notice: Notice, options: NotifyOptions = {}): P
   // 1. Web Push notifications (all registered phone/browser endpoints)
   if (process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) {
     const channelKey = options.dedupeKey ? `${options.dedupeKey}::web_push` : null;
-    if (await isChannelAlreadySent(channelKey)) {
+    if (await isChannelAlreadySent(channelKey, options.sentDedupeKeys)) {
       results.push({ channel: 'web_push', ok: true, skipped: true, detail: 'Already delivered (deduplicated)' });
     } else {
       try {
@@ -98,12 +109,17 @@ export async function sendNotice(notice: Notice, options: NotifyOptions = {}): P
           process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
           process.env.VAPID_PRIVATE_KEY
         );
-        const { data: subs, error: subErr } = await client
-          .from('push_subscriptions')
-          .select('endpoint, subscription');
-        if (subErr) throw subErr;
 
-        if (!subs?.length) {
+        let subs = options.preloadedSubs;
+        if (!subs) {
+          const { data, error: subErr } = await client
+            .from('push_subscriptions')
+            .select('endpoint, subscription');
+          if (subErr) throw subErr;
+          subs = (data || []) as StoredPushSubscription[];
+        }
+
+        if (!subs.length) {
           const detail = 'No phone or browser has subscribed yet.';
           results.push({ channel: 'web_push', ok: false, detail });
           await recordNotificationLog({
@@ -176,7 +192,7 @@ export async function sendNotice(notice: Notice, options: NotifyOptions = {}): P
   // 2. Email via Resend (isolated failure boundary)
   if (process.env.RESEND_API_KEY && process.env.NOTIFICATION_EMAIL_TO && process.env.NOTIFICATION_EMAIL_FROM) {
     const channelKey = options.dedupeKey ? `${options.dedupeKey}::email` : null;
-    if (await isChannelAlreadySent(channelKey)) {
+    if (await isChannelAlreadySent(channelKey, options.sentDedupeKeys)) {
       results.push({ channel: 'email', ok: true, skipped: true, detail: 'Already delivered (deduplicated)' });
     } else {
       try {
@@ -226,7 +242,7 @@ export async function sendNotice(notice: Notice, options: NotifyOptions = {}): P
   // 3. Telegram Bot (isolated failure boundary)
   if (process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID) {
     const channelKey = options.dedupeKey ? `${options.dedupeKey}::telegram` : null;
-    if (await isChannelAlreadySent(channelKey)) {
+    if (await isChannelAlreadySent(channelKey, options.sentDedupeKeys)) {
       results.push({ channel: 'telegram', ok: true, skipped: true, detail: 'Already delivered (deduplicated)' });
     } else {
       try {

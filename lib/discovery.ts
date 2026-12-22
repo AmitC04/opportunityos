@@ -10,10 +10,10 @@ import type { Category, Opportunity, ScanRun } from './types';
 import { fetchOfficialPage, parseAndVerify } from './verification';
 
 const DOMAIN_BATCH_SIZE = 8;
-const CONCURRENCY = 4;
-const DISCOVERY_BUDGET_MS = 45000;
+const CONCURRENCY = 5;
+const DISCOVERY_BUDGET_MS = 28000;
 const LOCK_STALE_MS = 3 * 60 * 1000;
-const MAX_REFRESH_PER_RUN = 14;
+const MAX_REFRESH_PER_RUN = 10;
 
 export type DiscoveryResult = {
   scanRunId: string | null;
@@ -190,7 +190,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
     if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.45) return;
     result.sourcesScanned++;
 
-    const page = await fetchOfficialPage(entry.url);
+    const page = await fetchOfficialPage(entry.url, { maxAttempts: 1, timeoutMs: 5000 });
     if (!page.ok) {
       result.failedSources.push(`${entry.url} (${page.error || `HTTP ${page.status}`})`);
       return;
