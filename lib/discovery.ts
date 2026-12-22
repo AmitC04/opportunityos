@@ -505,13 +505,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
   });
 
   // Phase 2: Keyless Official Tech Career ATS Boards (Internship + Full-Time + ECE/Embedded + AI/ML/Data + Research)
-  const dayRotation = new Date().getUTCDate();
-  const rotatedAts = [
-    ...ATS_CAREER_FEEDS.slice(dayRotation % ATS_CAREER_FEEDS.length),
-    ...ATS_CAREER_FEEDS.slice(0, dayRotation % ATS_CAREER_FEEDS.length),
-  ].slice(0, 8);
-
-  await runPool(rotatedAts, CONCURRENCY, async (feed) => {
+  await runPool(ATS_CAREER_FEEDS, CONCURRENCY, async (feed) => {
     if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.65) return;
     result.sourcesScanned++;
     try {
@@ -532,10 +526,11 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
   });
 
   // Phase 3: Keyless Official Govt / PSU / PG / Research / Scholarship / Open-Source Portals & PIB RSS Crawler
+  const dayRotation = new Date().getUTCDate();
   const rotatedPortals = [
     ...OFFICIAL_PORTAL_FEEDS.slice(dayRotation % OFFICIAL_PORTAL_FEEDS.length),
     ...OFFICIAL_PORTAL_FEEDS.slice(0, dayRotation % OFFICIAL_PORTAL_FEEDS.length),
-  ].slice(0, 10);
+  ].slice(0, 12);
 
   await runPool(rotatedPortals, CONCURRENCY, async (portal) => {
     if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.9) return;

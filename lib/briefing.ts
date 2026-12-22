@@ -61,13 +61,13 @@ export function buildBriefingReportFromData(params: {
     (o) => !o.archived && o.user_status !== 'not_interested' && o.user_status !== 'completed'
   );
 
-  // A. New opportunities discovered in the last 24 hours (exclude pure initial/manual imports unless newly discovered)
+  // A. New opportunities discovered in the last 24 hours (exclude seeded research-chat imports & initial import runs)
+  const isInitialSeedImport = params.latestScan?.trigger_type === 'import';
   const newlyDiscoveredItems = active
     .filter((o) => {
-      if (!o.discovered_at) return false;
+      if (!o.discovered_at || o.source_research_link || isInitialSeedImport) return false;
       const ms = Date.parse(o.discovered_at);
-      const isInitialSeedImport = params.latestScan?.trigger_type === 'import';
-      return !Number.isNaN(ms) && ms >= cutoff24hMs && !isInitialSeedImport;
+      return !Number.isNaN(ms) && ms >= cutoff24hMs;
     })
     .map((o) => {
       const next = nextActionableDate(o, today);

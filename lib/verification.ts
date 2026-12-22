@@ -112,23 +112,26 @@ export function normalizeHumanDateToIso(raw: string): string | null {
 }
 
 export function stripHtmlToText(html: string): { title: string; text: string } {
-  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const unescaped = html
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, '&');
+
+  const titleMatch = unescaped.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const title = (titleMatch?.[1] || '')
-    .replace(/&amp;/g, '&')
     .replace(/&ndash;/g, '–')
     .replace(/&mdash;/g, '—')
     .replace(/\s+/g, ' ')
     .trim();
 
-  const text = html
+  const text = unescaped
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
     .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -251,10 +254,10 @@ export function verifyOfficialAtsPosting(params: {
 
   if (!title || !isEligibleIndiaOrRemoteLocation(loc)) return null;
 
-  // Reject non-engineering, sales, marketing, operations, or senior roles
+  // Reject non-engineering, sales, marketing, UX/market research, operations, or senior roles
   const lowerTitle = title.toLowerCase();
   if (
-    /\b(sales|marketing|recruiter|talent|account\s*executive|customer\s*success|support|operations|legal|finance|hr|people\s*partner|product\s*management|strategy\s+and\s+analytics|business\s*partner|solution\s*sales|account\s*manager|solutions\s*architect|field\s*engineer|escalation)\b/i.test(
+    /\b(sales|marketing|recruiter|talent|account\s*executive|customer\s*success|support|operations|legal|finance|hr|people\s*partner|product\s*management|product\s*research|market\s*research|ux\s*research|user\s*research|strategy\s+and\s+analytics|business\s*partner|solution\s*sales|account\s*manager|solutions\s*architect|field\s*engineer|escalation)\b/i.test(
       lowerTitle
     )
   ) {
