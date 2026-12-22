@@ -5,9 +5,9 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Bell,
-  Calendar,
+  CalendarDays,
   CheckCircle2,
-  Clock,
+  Clock3,
   ExternalLink,
   History,
   ShieldAlert,
@@ -21,17 +21,12 @@ import type {
 } from '@/lib/types';
 
 const STATUS_LABELS: Record<UserStatus, string> = {
-  not_reviewed: 'Not Reviewed',
+  not_reviewed: 'Not reviewed',
   interested: 'Interested',
   applied: 'Applied',
-  not_interested: 'Not Interested',
+  not_interested: 'Not interested',
   completed: 'Completed',
 };
-
-function fmtDate(value: string | null): string {
-  if (!value) return 'TBA / Not announced';
-  return value;
-}
 
 function fmtIst(iso: string | null): string {
   if (!iso) return 'Never';
@@ -39,7 +34,7 @@ function fmtIst(iso: string | null): string {
     return (
       new Date(iso).toLocaleString('en-IN', {
         timeZone: 'Asia/Kolkata',
-        day: '2-digit',
+        day: 'numeric',
         month: 'short',
         year: 'numeric',
         hour: '2-digit',
@@ -94,8 +89,8 @@ export default function OpportunityDetail({ id }: { id: string }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `Failed (${res.status})`);
       setOpportunity(data.opportunity);
-      setToast('Saved status and recalculated reminders.');
-      setTimeout(() => setToast(null), 3000);
+      setToast('Tracking status updated and reminders recalculated.');
+      setTimeout(() => setToast(null), 3200);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -105,70 +100,68 @@ export default function OpportunityDetail({ id }: { id: string }) {
 
   if (loading) {
     return (
-      <div className="ops-detail-shell">
-        <div className="ops-panel">Loading opportunity record...</div>
+      <div className="detail-shell">
+        <div className="panel">
+          <div className="loading-state">
+            <span className="loader" />
+            Loading opportunity record…
+          </div>
+        </div>
       </div>
     );
   }
 
   if (error || !opportunity) {
     return (
-      <div className="ops-detail-shell">
-        <Link href="/" className="ops-back-link">
-          <ArrowLeft size={16} /> Back to OpportunityOS
+      <div className="detail-shell">
+        <Link href="/" className="text-button">
+          <ArrowLeft size={16} /> Back to Dashboard
         </Link>
-        <div className="ops-panel ops-error-box">{error || 'Record not found.'}</div>
+        <div className="alert-banner">
+          <div>
+            <b>Record unavailable</b>
+            <p>{error || 'Opportunity not found.'}</p>
+          </div>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="ops-detail-shell">
-      <div className="ops-detail-topbar">
-        <Link href="/" className="ops-back-link">
-          <ArrowLeft size={16} /> Back to Dashboard
+    <div className="detail-shell">
+      <div className="panel-head" style={{ marginBottom: 4 }}>
+        <Link href="/" className="text-button">
+          <ArrowLeft size={16} /> Back to OpportunityOS
         </Link>
-        <span className={`ops-badge ops-badge-${opportunity.verification_status}`}>
-          {opportunity.verification_status === 'verified' ? (
-            <ShieldCheck size={14} />
-          ) : (
-            <ShieldAlert size={14} />
-          )}
-          {opportunity.verification_status.replace(/_/g, ' ')}
+        <span className={opportunity.verification_status === 'verified' ? 'verified-tag' : 'pending-tag'}>
+          {opportunity.verification_status === 'verified' ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+          {opportunity.verification_status.replace(/_/g, ' ').toUpperCase()}
         </span>
       </div>
 
-      {toast && <div className="ops-toast-inline">{toast}</div>}
-      {error && <div className="ops-error-box">{error}</div>}
-
-      <div className="ops-panel">
-        <div className="ops-meta-row">
-          <span className="ops-chip">{opportunity.organization || 'Official Organization'}</span>
-          <span className="ops-chip">{opportunity.category.replace(/_/g, ' ')}</span>
-          {opportunity.subcategory && <span className="ops-chip">{opportunity.subcategory}</span>}
-          {opportunity.cycle_year && <span className="ops-chip">Cycle {opportunity.cycle_year}</span>}
-          {opportunity.profile_fit_verified && (
-            <span className="ops-chip ops-chip-fit">
-              <CheckCircle2 size={13} /> 2027 ECE Profile Match
-            </span>
-          )}
-          {opportunity.physical_test_required && (
-            <span className="ops-chip ops-chip-warn">Physical Endurance Test Required</span>
-          )}
+      {toast && (
+        <div className="toast">
+          <CheckCircle2 size={15} />
+          {toast}
         </div>
+      )}
 
-        <h1 className="ops-detail-title">{opportunity.title}</h1>
-        <p className="ops-detail-summary">{opportunity.summary}</p>
+      <div className="panel">
+        <div className="eyebrow">
+          {opportunity.organization || 'OFFICIAL SOURCE'} · {opportunity.category.replace(/_/g, ' ')}
+          {opportunity.subcategory ? ` · ${opportunity.subcategory}` : ''}
+        </div>
+        <h1 style={{ font: '800 26px/1.2 Manrope, sans-serif', margin: '0 0 10px' }}>{opportunity.title}</h1>
+        <p style={{ color: 'var(--subtext)', lineHeight: 1.6, margin: '0 0 16px' }}>{opportunity.summary}</p>
 
-        <div className="ops-status-actions">
-          <span className="ops-action-label">Your Tracking Status:</span>
+        <div className="status-pill-row" style={{ marginBottom: 16 }}>
           {(['interested', 'applied', 'not_interested', 'completed'] as UserStatus[]).map((st) => (
             <button
               key={st}
               type="button"
               disabled={saving}
               onClick={() => updateOpportunity({ user_status: st })}
-              className={`ops-btn-status ${opportunity.user_status === st ? 'active' : ''}`}
+              className={`mini-status-btn ${opportunity.user_status === st ? 'active' : ''}`}
             >
               {STATUS_LABELS[st]}
             </button>
@@ -177,79 +170,83 @@ export default function OpportunityDetail({ id }: { id: string }) {
             type="button"
             disabled={saving}
             onClick={() => updateOpportunity({ archived: !opportunity.archived })}
-            className="ops-btn-ghost"
+            className="mini-status-btn"
           >
             {opportunity.archived ? 'Restore' : 'Archive'}
           </button>
         </div>
 
-        <div className="ops-detail-links">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
           <a
             href={opportunity.official_application_url || opportunity.source_url}
             target="_blank"
-            rel="noopener noreferrer"
-            className="ops-btn-primary"
+            rel="noreferrer"
+            className="primary-btn compact"
           >
-            Official Application Portal <ExternalLink size={15} />
+            Official Application Portal <ExternalLink size={14} />
           </a>
           <a
             href={opportunity.official_notification_url || opportunity.source_url}
             target="_blank"
-            rel="noopener noreferrer"
-            className="ops-btn-secondary"
+            rel="noreferrer"
+            className="outline-btn"
           >
-            Official Notification Source <ExternalLink size={15} />
+            Official Notice <ExternalLink size={13} />
           </a>
           {opportunity.source_research_link && (
             <a
               href={opportunity.source_research_link}
               target="_blank"
-              rel="noopener noreferrer"
-              className="ops-btn-ghost"
+              rel="noreferrer"
+              className="outline-btn"
             >
-              Source Research Chat <ExternalLink size={14} />
+              Research Source <ExternalLink size={13} />
             </a>
           )}
         </div>
       </div>
 
-      <div className="ops-detail-grid">
-        <div className="ops-panel">
-          <h2 className="ops-section-heading">
-            <Calendar size={17} /> Verified Dates & Schedule
-          </h2>
-          <dl className="ops-kv-list">
+      <div className="detail-grid">
+        <div className="panel">
+          <div className="panel-head">
             <div>
-              <dt>Application Opens</dt>
-              <dd>{fmtDate(opportunity.application_open_date)}</dd>
+              <div className="eyebrow">SCHEDULE &amp; DATES</div>
+              <h2>Verified timeline</h2>
+            </div>
+            <CalendarDays size={18} className="subtle-icon" />
+          </div>
+          <dl className="kv-grid">
+            <div>
+              <dt>Applications Open</dt>
+              <dd>{opportunity.application_open_date || 'TBA'}</dd>
             </div>
             <div>
               <dt>Application Deadline</dt>
-              <dd>{fmtDate(opportunity.application_deadline)}</dd>
+              <dd>{opportunity.application_deadline || 'TBA / Rolling'}</dd>
             </div>
             <div>
-              <dt>Examination Date</dt>
-              <dd>{fmtDate(opportunity.exam_date)}</dd>
+              <dt>Exam Date</dt>
+              <dd>{opportunity.exam_date || 'TBA / N/A'}</dd>
             </div>
             <div>
               <dt>Result Date</dt>
-              <dd>{fmtDate(opportunity.result_date)}</dd>
+              <dd>{opportunity.result_date || 'TBA'}</dd>
             </div>
             <div>
               <dt>Programme Window</dt>
               <dd>
                 {opportunity.programme_start_date
-                  ? `${opportunity.programme_start_date} to ${opportunity.programme_end_date || 'TBA'}`
+                  ? `${opportunity.programme_start_date} – ${opportunity.programme_end_date || 'TBA'}`
                   : 'N/A'}
               </dd>
             </div>
             <div>
-              <dt>Date Certainty</dt>
-              <dd>{opportunity.date_status}</dd>
+              <dt>Next Reminder</dt>
+              <dd>{opportunity.next_reminder_date || 'None / Completed'}</dd>
             </div>
             <div>
-              <dt>Next Reminder</dt>
-              <dd>{opportunity.next_reminder_date || 'Paused / Completed'}</dd>
+              <dt>Date Certainty</dt>
+              <dd>{opportunity.date_status}</dd>
             </div>
             <div>
               <dt>Last Checked</dt>
@@ -257,98 +254,94 @@ export default function OpportunityDetail({ id }: { id: string }) {
             </div>
           </dl>
           {opportunity.date_notes && (
-            <p className="ops-note-box">
-              <strong>Date Notes:</strong> {opportunity.date_notes}
+            <p className="micro-note" style={{ fontSize: 11, color: 'var(--subtext)' }}>
+              {opportunity.date_notes}
             </p>
           )}
         </div>
 
-        <div className="ops-panel">
-          <h2 className="ops-section-heading">
-            <CheckCircle2 size={17} /> Eligibility & Compensation
-          </h2>
-          <dl className="ops-kv-list">
+        <div className="panel">
+          <div className="panel-head">
+            <div>
+              <div className="eyebrow">PROFILE MATCH</div>
+              <h2>Eligibility &amp; compensation</h2>
+            </div>
+            <CheckCircle2 size={18} className="subtle-icon" />
+          </div>
+          <dl className="kv-grid">
             <div>
               <dt>Branch Eligibility</dt>
-              <dd>{opportunity.branch_eligibility || 'Check official notice'}</dd>
+              <dd>{opportunity.branch_eligibility || 'Verify notice'}</dd>
             </div>
             <div>
-              <dt>2027 Batch Eligibility</dt>
-              <dd>{opportunity.graduation_year_eligibility || 'Verify notification cutoff'}</dd>
+              <dt>2027 Batch</dt>
+              <dd>{opportunity.graduation_year_eligibility || 'Verify cutoff'}</dd>
             </div>
             <div>
-              <dt>Location / Mode</dt>
+              <dt>Location</dt>
               <dd>{opportunity.location_mode || 'All India'}</dd>
             </div>
             <div>
-              <dt>Stipend / Salary</dt>
-              <dd>{opportunity.compensation || 'Not disclosed yet'}</dd>
+              <dt>Compensation</dt>
+              <dd>{opportunity.compensation || 'Not disclosed'}</dd>
             </div>
           </dl>
-          <p className="ops-note-box">
-            <strong>Full Criteria:</strong> {opportunity.eligibility_criteria || opportunity.eligibility_summary}
+          <p className="micro-note" style={{ fontSize: 11, color: 'var(--subtext)', lineHeight: 1.5 }}>
+            {opportunity.eligibility_criteria || opportunity.eligibility_summary}
           </p>
         </div>
       </div>
 
-      <div className="ops-detail-grid">
-        <div className="ops-panel">
-          <h2 className="ops-section-heading">
-            <History size={17} /> Official Evidence & Date Changes
-          </h2>
-          {opportunity.evidence && opportunity.evidence.length > 0 ? (
-            <ul className="ops-list-clean">
-              {opportunity.evidence.map((ev, i) => (
-                <li key={i}>
-                  <span className="ops-chip">{ev.field}</span> {ev.quote}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="ops-muted">No verbatim evidence stored yet.</p>
-          )}
-
-          <h3 className="ops-sub-heading">Detected Date Changes ({dateChanges.length})</h3>
-          {dateChanges.length === 0 ? (
-            <p className="ops-muted">No schedule revisions detected since import.</p>
-          ) : (
-            <ul className="ops-list-clean">
-              {dateChanges.map((dc) => (
-                <li key={dc.id}>
-                  <div className="ops-small-meta">
-                    <Clock size={12} /> {fmtIst(dc.changed_at)} ·{' '}
-                    <a href={dc.source_url} target="_blank" rel="noopener noreferrer">
-                      Source
-                    </a>
-                  </div>
-                  <div>
-                    Old: {JSON.stringify(dc.old_dates)} → New: {JSON.stringify(dc.new_dates)}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+      <div className="detail-grid">
+        <div className="panel">
+          <div className="panel-head">
+            <div>
+              <div className="eyebrow">PRIMARY EVIDENCE</div>
+              <h2>Verified quotes &amp; date changes</h2>
+            </div>
+            <History size={18} className="subtle-icon" />
+          </div>
+          <ul className="briefing-list">
+            {(opportunity.evidence || []).map((ev, idx) => (
+              <li key={idx}>
+                <b>{ev.field}</b>
+                <small>{ev.quote}</small>
+              </li>
+            ))}
+            {dateChanges.map((dc) => (
+              <li key={dc.id}>
+                <b>
+                  <Clock3 size={12} style={{ verticalAlign: 'text-bottom', marginRight: 5 }} />
+                  Date change detected ({fmtIst(dc.changed_at)})
+                </b>
+                <small>
+                  Old: {JSON.stringify(dc.old_dates)} → New: {JSON.stringify(dc.new_dates)}
+                </small>
+              </li>
+            ))}
+          </ul>
         </div>
 
-        <div className="ops-panel">
-          <h2 className="ops-section-heading">
-            <Bell size={17} /> Notification History ({notifications.length})
-          </h2>
+        <div className="panel">
+          <div className="panel-head">
+            <div>
+              <div className="eyebrow">REMINDER LOG</div>
+              <h2>Notification history ({notifications.length})</h2>
+            </div>
+            <Bell size={18} className="subtle-icon" />
+          </div>
           {notifications.length === 0 ? (
-            <p className="ops-muted">No reminders dispatched yet for this opportunity.</p>
+            <p className="panel-description">No reminders dispatched yet for this opportunity.</p>
           ) : (
-            <ul className="ops-list-clean">
+            <ul className="briefing-list">
               {notifications.map((n) => (
                 <li key={n.id}>
-                  <div className="ops-small-meta">
-                    <span className="ops-chip">{n.channel}</span>{' '}
-                    <span className={`ops-badge ops-badge-${n.status === 'sent' ? 'verified' : 'needs_review'}`}>
-                      {n.status}
-                    </span>{' '}
-                    {fmtIst(n.sent_at)}
-                  </div>
-                  <strong>{n.title}</strong>
-                  {n.detail && <div className="ops-muted">{n.detail}</div>}
+                  <b>
+                    [{n.channel}] {n.title}
+                  </b>
+                  <small>
+                    {n.status} · {fmtIst(n.sent_at)} {n.detail ? `· ${n.detail}` : ''}
+                  </small>
                 </li>
               ))}
             </ul>

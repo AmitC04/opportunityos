@@ -9,6 +9,7 @@ export type PageFetchResult = {
   finalUrl: string;
   title: string;
   text: string;
+  rawHtml: string;
   contentType: string;
   error?: string;
 };
@@ -48,6 +49,21 @@ export type VerifiedOpportunity = {
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
+const MONTHS: Record<string, string> = {
+  jan: '01', january: '01',
+  feb: '02', february: '02',
+  mar: '03', march: '03',
+  apr: '04', april: '04',
+  may: '05',
+  jun: '06', june: '06',
+  jul: '07', july: '07',
+  aug: '08', august: '08',
+  sep: '09', sept: '09', september: '09',
+  oct: '10', october: '10',
+  nov: '11', november: '11',
+  dec: '12', december: '12',
+};
+
 export function toIso(value?: string | null): string | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -56,6 +72,43 @@ export function toIso(value?: string | null): string | null {
   const iso = match[1];
   const parsed = Date.parse(`${iso}T00:00:00Z`);
   return Number.isNaN(parsed) ? null : iso;
+}
+
+export function normalizeHumanDateToIso(raw: string): string | null {
+  const isoDirect = toIso(raw);
+  if (isoDirect) return isoDirect;
+
+  // DD Mon YYYY or DD Month YYYY (e.g., 12 Jan 2027)
+  const dmyWord = raw.match(/\b(\d{1,2})\s+([A-Za-z]{3,9})[,\s]+(202[6-9])\b/);
+  if (dmyWord) {
+    const mon = MONTHS[dmyWord[2].toLowerCase()];
+    const day = Number(dmyWord[1]);
+    if (mon && day >= 1 && day <= 31) {
+      return toIso(`${dmyWord[3]}-${mon}-${String(day).padStart(2, '0')}`);
+    }
+  }
+
+  // Month DD, YYYY (e.g., March 15, 2027)
+  const mdyWord = raw.match(/\b([A-Za-z]{3,9})\s+(\d{1,2})[,\s]+(202[6-9])\b/);
+  if (mdyWord) {
+    const mon = MONTHS[mdyWord[1].toLowerCase()];
+    const day = Number(mdyWord[2]);
+    if (mon && day >= 1 && day <= 31) {
+      return toIso(`${mdyWord[3]}-${mon}-${String(day).padStart(2, '0')}`);
+    }
+  }
+
+  // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
+  const dmyNum = raw.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](202[6-9])\b/);
+  if (dmyNum) {
+    const day = Number(dmyNum[1]);
+    const month = Number(dmyNum[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      return toIso(`${dmyNum[3]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+    }
+  }
+
+  return null;
 }
 
 export function stripHtmlToText(html: string): { title: string; text: string } {
@@ -72,10 +125,10 @@ export function stripHtmlToText(html: string): { title: string; text: string } {
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
     .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -102,7 +155,6 @@ export function quoteIsEvidence(quote: string, pageText: string): boolean {
   if (!cleanQuote || cleanQuote.length < 10 || !cleanPage) return false;
   if (cleanPage.includes(cleanQuote)) return true;
 
-  // Allow matching when punctuation/whitespace differs slightly
   const words = cleanQuote.split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
   if (words.length < 3) return false;
   const matched = words.filter((w) => cleanPage.includes(w));
@@ -132,8 +184,13 @@ export function compensationBelowTarget(
   const combined = `${compensation || ''} ${summary || ''}`.toLowerCase();
   if (!combined.trim()) return false;
 
-  // Government/PSU Pay Matrix levels & civil service grades meet compensation goals unless stated otherwise
-  if (category === 'government_job' || category === 'psu' || category === 'pg_entrance' || category === 'scholarship' || category === 'research') {
+  if (
+    category === 'government_job' ||
+    category === 'psu' ||
+    category === 'pg_entrance' ||
+    category === 'scholarship' ||
+    category === 'research'
+  ) {
     return false;
   }
 
@@ -167,6 +224,287 @@ export function compensationBelowTarget(
   return false;
 }
 
+export function isEligibleIndiaOrRemoteLocation(rawLocation: string): boolean {
+  const lower = (rawLocation || '').trim().toLowerCase();
+  if (!lower) return false;
+  if (
+    /(india|\bind\b|bengaluru|bangalore|chennai|hyderabad|pune|mumbai|delhi|noida|gurgaon|gurugram|kolkata|mohali|kochi|ahmedabad|worldwide|anywhere|global|remote\s*[-–,]?\s*india|india\s*[-–,]?\s*remote)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return /^remote$/i.test(lower);
+}
+
+export function verifyOfficialAtsPosting(params: {
+  organization: string;
+  title: string;
+  location: string;
+  descriptionText: string;
+  applyUrl: string;
+  officialHomeDomain: string;
+}): VerifiedOpportunity | null {
+  const title = params.title.trim();
+  const loc = params.location.trim();
+  const desc = params.descriptionText.replace(/\s+/g, ' ').trim();
+
+  if (!title || !isEligibleIndiaOrRemoteLocation(loc)) return null;
+
+  // Reject non-engineering, sales, marketing, operations, or senior roles
+  const lowerTitle = title.toLowerCase();
+  if (
+    /\b(sales|marketing|recruiter|talent|account\s*executive|customer\s*success|support|operations|legal|finance|hr|people\s*partner|product\s*management|strategy\s+and\s+analytics|business\s*partner|solution\s*sales|account\s*manager|solutions\s*architect|field\s*engineer|escalation)\b/i.test(
+      lowerTitle
+    )
+  ) {
+    return null;
+  }
+  if (
+    /\b(staff|principal|director|vp|vice\s*president|head\s*of|lead|senior|sr\.?|manager|architect|ii\b|iii\b|iv\b|2\b|3\b|4\b)\b/i.test(
+      lowerTitle
+    ) &&
+    !/\b(intern|internship|trainee|apprentice|fresher|graduate|university\s*grad)\b/i.test(lowerTitle)
+  ) {
+    return null;
+  }
+
+  // Must match candidate's technical / career interest keywords
+  if (
+    !/\b(intern|internship|graduate|university|fresher|trainee|apprentice|software|developer|sde|full[- ]?stack|backend|frontend|ai\b|ml\b|machine\s*learning|data\s*scientist|data\s*analyst|research|embedded|firmware|hardware|electronics|vlsi|security\s*engineer|systems?\s*engineer|cloud\s*engineer|devops)\b/i.test(
+      lowerTitle
+    )
+  ) {
+    return null;
+  }
+
+  // Experience gate: reject roles demanding 2+ years unless explicitly intern/graduate/student
+  const isIntern = /\b(intern|internship|winter\s*intern|summer\s*intern|co-op|apprentice)\b/i.test(lowerTitle);
+  const isNewGrad = /\b(graduate|new\s*grad|university\s*grad|fresher|2027|trainee)\b/i.test(
+    `${lowerTitle} ${desc.slice(0, 1200)}`
+  );
+  const expMatch =
+    desc.match(/\b([2-9]|1\d)\s*\+?\s*(?:to\s*\d+\s*)?(?:years?|yrs?)\s+(?:of\s+)?(?:relevant\s+|industry\s+|software\s+|work\s+|professional\s+)?experience\b/i) ||
+    desc.match(/(?:minimum|at\s+least)\s+([2-9]|1\d)\s*\+?\s*(?:years?|yrs?)/i);
+
+  if (expMatch && !isIntern) {
+    return null;
+  }
+
+  // Branch relevance check: check if ECE/EE/CS/all-engineering is compatible
+  const eceMention = /\b(ece|electronics|communication|electrical|embedded|firmware|hardware|vlsi|computer\s*science|all\s*branches|b\.?tech|b\.?e\.?|engineering)\b/i.test(
+    desc
+  );
+  const csOnlyStrict = /\b(only\s*computer\s*science|cs\s*majors\s*only|strictly\s*cse)\b/i.test(desc);
+  if (csOnlyStrict && !eceMention) return null;
+
+  const category: Category = isIntern
+    ? 'internship'
+    : /\bresearch\b/i.test(lowerTitle) && !/\bsoftware\b/i.test(lowerTitle)
+      ? 'research'
+      : 'full_time';
+
+  const compensationMatch = desc.match(/(?:₹|rs\.?|inr)\s*\d[\d,]*(?:\s*[-–]\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*)?\s*(?:lpa|lakhs?|\/?\s*mo(?:nth)?|per\s*month|per\s*annum)/i);
+  const compensation = compensationMatch ? compensationMatch[0] : null;
+  if (compensationBelowTarget(category, compensation, desc.slice(0, 1500))) {
+    return null;
+  }
+
+  if (requiresPhysicalEnduranceTest(desc)) return null;
+
+  const extracted = extractDatesFromText(desc);
+  const cleanUrl = cleanTrackingUrl(params.applyUrl);
+  const snippet = desc.slice(0, 220);
+
+  return {
+    title,
+    category,
+    subcategory: isIntern
+      ? 'Technical / SDE / AI-ML Internship'
+      : /\b(embedded|hardware|firmware|vlsi|electronics)\b/i.test(lowerTitle)
+        ? 'ECE / Embedded & Systems'
+        : /\b(ai|ml|data|research)\b/i.test(lowerTitle)
+          ? 'AI / ML / Data / Research'
+          : 'Software Engineering (SDE / Full Stack)',
+    organization: params.organization,
+    cycle_year: '2027',
+    summary: `Live role on official ${params.organization} career board (${loc}). ${desc.slice(0, 180)}...`,
+    eligibility_summary: isIntern
+      ? 'University student / 2027 batch eligible; confirm degree timeline on posting.'
+      : isNewGrad
+        ? 'Entry-level / Graduate technical role (0–1 yr); B.Tech ECE candidates with CS/ECE fundamentals eligible.'
+        : 'Entry-level engineering opening (no 2+ yr requirement stated); verify degree/graduation timeline on portal.',
+    eligibility_criteria: `${isIntern ? 'Internship' : 'Full-time'} role at ${params.organization} (${loc}).`,
+    branch_eligibility: eceMention
+      ? 'B.Tech ECE / CS / Engineering eligible'
+      : 'Verify branch requirements on posting (SDE/AI-ML/Systems track)',
+    graduation_year_eligibility: isIntern || isNewGrad ? '2027 batch / Final-year fit' : 'Check official posting cutoff',
+    location_mode: loc,
+    physical_test_required: false,
+    source_url: cleanUrl,
+    official_notification_url: cleanUrl,
+    official_application_url: cleanUrl,
+    application_open_date: extracted.openDate,
+    application_deadline: extracted.deadline,
+    exam_date: null,
+    result_date: null,
+    programme_start_date: null,
+    programme_end_date: null,
+    date_notes: extracted.deadline
+      ? `Official board lists deadline ${extracted.deadline}`
+      : `Verified live on official ${params.organization} board (rolling intake)`,
+    date_status: extracted.deadline ? 'confirmed' : 'unannounced',
+    dates_verified: Boolean(extracted.deadline),
+    verification_status:
+      extracted.deadline && extracted.deadline < todayInIST() ? 'closed' : 'verified',
+    confidence: 0.9,
+    profile_fit_verified: true,
+    compensation,
+    evidence: [
+      {
+        field: 'official_ats_board',
+        quote: `${title} (${loc}) verified on ${params.officialHomeDomain}: "${snippet}"`,
+      },
+    ],
+  };
+}
+
+export function extractDatesFromText(pageText: string): {
+  openDate: string | null;
+  deadline: string | null;
+  examDate: string | null;
+  isTentative: boolean;
+  evidenceQuote: string | null;
+} {
+  const clean = pageText.replace(/\s+/g, ' ').trim();
+  const datePattern =
+    /\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[,\s]+202[6-9]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2}[,\s]+202[6-9]|\d{1,2}[\/.-]\d{1,2}[\/.-]202[6-9]|202[6-9]-\d{2}-\d{2})\b/gi;
+
+  let openDate: string | null = null;
+  let deadline: string | null = null;
+  let examDate: string | null = null;
+  let evidenceQuote: string | null = null;
+  let isTentative = false;
+
+  const matches = [...clean.matchAll(datePattern)];
+  for (const m of matches) {
+    const raw = m[0];
+    const iso = normalizeHumanDateToIso(raw);
+    if (!iso || iso < '2026-10-01') continue;
+
+    const idx = m.index ?? 0;
+    const rawPrefix = clean.slice(Math.max(0, idx - 65), idx);
+    // Split on sentence boundaries AND conjunctions between clauses so "X on DATE1 and Y by DATE2" doesn't cross over
+    const clause = (rawPrefix.split(/[.;|\n]|\band\b/i).pop() || rawPrefix).trim();
+    const localCtx = `${clause} ${raw}`.trim();
+    const lowerPrefix = clause.toLowerCase();
+
+    if (/tentative|expected|proposed|likely|probable|subject to change/i.test(rawPrefix.toLowerCase())) {
+      isTentative = true;
+    }
+
+    if (
+      !deadline &&
+      /\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until)|submission\s*ends)\b|(?:\bto\s+$|\s+-\s+$)/i.test(
+        lowerPrefix
+      )
+    ) {
+      deadline = iso;
+      if (!evidenceQuote) evidenceQuote = localCtx;
+    } else if (
+      !examDate &&
+      /\b(?:exam(?:ination)?\s*date|written\s*exam|test\s*date|cbt\s*(?:on|date)|written\s*test|scheduled\s*(?:for|on))\b/i.test(
+        lowerPrefix
+      )
+    ) {
+      examDate = iso;
+      if (!evidenceQuote) evidenceQuote = localCtx;
+    } else if (
+      !openDate &&
+      /\b(?:open(?:s|ing)?(?:\s*on|\s*from)?|commences?|registration\s*starts?|application\s*(?:starts?|window)|begins?\s*(?:on|from)?)\b/i.test(
+        lowerPrefix
+      )
+    ) {
+      openDate = iso;
+      if (!evidenceQuote) evidenceQuote = localCtx;
+    }
+  }
+
+  return { openDate, deadline, examDate, isTentative, evidenceQuote };
+}
+
+export function deterministicVerifyPortalNotice(params: {
+  url: string;
+  category: Category;
+  subcategory: string | null;
+  organization: string;
+  title: string;
+  pageText: string;
+}): VerifiedOpportunity | null {
+  const cleanUrl = cleanTrackingUrl(params.url);
+  const title = params.title.trim();
+  const pageText = params.pageText.replace(/\s+/g, ' ').trim();
+
+  if (!title || pageText.length < 100) return null;
+  if (!titleGroundedInPage(title, pageText)) return null;
+  if (requiresPhysicalEnduranceTest(`${title} ${pageText.slice(0, 3000)}`)) return null;
+
+  const extracted = extractDatesFromText(pageText);
+  // Strict bar: only add brand-new portal notices when at least one verifiable future date OR active open notification context exists
+  if (!extracted.deadline && !extracted.examDate && !extracted.openDate) {
+    return null;
+  }
+
+  const today = todayInIST();
+  const status: VerificationStatus =
+    extracted.deadline && extracted.deadline < today
+      ? 'closed'
+      : extracted.isTentative
+        ? 'tentative'
+        : extracted.deadline || extracted.examDate
+          ? 'verified'
+          : 'needs_review';
+
+  return {
+    title,
+    category: params.category,
+    subcategory: params.subcategory,
+    organization: params.organization,
+    cycle_year: '2027',
+    summary: `Verified from official portal (${params.organization}): ${pageText.slice(0, 180)}...`,
+    eligibility_summary: 'Check official notice PDF/page for B.Tech ECE and 2027 batch eligibility.',
+    eligibility_criteria: `Verified on ${params.organization} official notice. Confirm branch & degree cutoff on notification.`,
+    branch_eligibility: /\bece\b|electronics/i.test(pageText)
+      ? 'ECE mentioned on notice (verify post details)'
+      : 'Verify ECE eligibility in official notice',
+    graduation_year_eligibility: 'Verify cutoff on official notice',
+    location_mode: 'All India',
+    physical_test_required: false,
+    source_url: cleanUrl,
+    official_notification_url: cleanUrl,
+    official_application_url: cleanUrl,
+    application_open_date: extracted.openDate,
+    application_deadline: extracted.deadline,
+    exam_date: extracted.examDate,
+    result_date: null,
+    programme_start_date: null,
+    programme_end_date: null,
+    date_notes: extracted.evidenceQuote || `Extracted from official notice at ${cleanUrl}`,
+    date_status: extracted.isTentative ? 'tentative' : 'confirmed',
+    dates_verified: status === 'verified',
+    verification_status: status,
+    confidence: status === 'verified' ? 0.85 : 0.65,
+    profile_fit_verified: /\bece\b|electronics|all\s*graduates|engineering|b\.?tech/i.test(pageText),
+    compensation: null,
+    evidence: [
+      {
+        field: 'official_portal_extract',
+        quote: extracted.evidenceQuote || pageText.slice(0, 180),
+      },
+    ],
+  };
+}
+
 async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 6000): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -176,7 +514,7 @@ async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 6000): P
       const response = await fetch(url, {
         headers: {
           'User-Agent': BROWSER_USER_AGENT,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf;q=0.8,*/*;q=0.7',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.7',
           'Accept-Language': 'en-IN,en;q=0.9',
         },
         redirect: 'follow',
@@ -200,15 +538,18 @@ async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 6000): P
   throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
-export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?: number; timeoutMs?: number }): Promise<PageFetchResult> {
+export async function fetchOfficialPage(
+  rawUrl: string,
+  options?: { maxAttempts?: number; timeoutMs?: number }
+): Promise<PageFetchResult> {
   const url = cleanTrackingUrl(rawUrl);
   try {
     const parsed = new URL(url);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', contentType: '', error: 'Unsupported URL scheme' };
+      return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', rawHtml: '', contentType: '', error: 'Unsupported URL scheme' };
     }
   } catch {
-    return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', contentType: '', error: 'Invalid URL' };
+    return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', rawHtml: '', contentType: '', error: 'Invalid URL' };
   }
 
   try {
@@ -223,6 +564,7 @@ export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?
         finalUrl: response.url || url,
         title: '',
         text: '',
+        rawHtml: '',
         contentType,
         error: `HTTP ${response.status}`,
       };
@@ -236,12 +578,13 @@ export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?
         finalUrl: response.url || url,
         title: 'Official PDF Notification',
         text: `Official PDF notice reachable at ${response.url || url}.`,
+        rawHtml: '',
         contentType,
       };
     }
 
-    const raw = await response.text();
-    const { title, text } = stripHtmlToText(raw);
+    const rawHtml = await response.text();
+    const { title, text } = stripHtmlToText(rawHtml);
     return {
       ok: true,
       status: response.status,
@@ -249,6 +592,7 @@ export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?
       finalUrl: response.url || url,
       title,
       text: text.slice(0, 18000),
+      rawHtml: rawHtml.slice(0, 80000),
       contentType,
     };
   } catch (error) {
@@ -259,6 +603,7 @@ export async function fetchOfficialPage(rawUrl: string, options?: { maxAttempts?
       finalUrl: url,
       title: '',
       text: '',
+      rawHtml: '',
       contentType: '',
       error: error instanceof Error ? error.message : String(error),
     };
@@ -290,42 +635,8 @@ export async function parseAndVerify(
     `1. Extract ONLY facts directly supported by the official page text below. NEVER invent deadlines, exam dates, salary, or eligibility.`,
     `2. Determine whether B.Tech ECE (${CANDIDATE_PROFILE.graduationYear} graduating batch) is eligible individually. Never assume every graduate role accepts ECE.`,
     `3. Set "date_status" to one of: "confirmed", "tentative", "expected", "unannounced".`,
-    `4. Set "verification_status" to:`,
-    `   - "closed" if application_deadline < ${today} or page explicitly states registrations closed.`,
-    `   - "verified" ONLY when official source text explicitly confirms dates/status with verbatim quotes.`,
-    `   - "tentative" when dates are tentative/proposed or based on academic calendar subject to change.`,
-    `   - "awaiting_notification" when official announcement/dates are not published yet.`,
-    `   - "needs_review" when dates conflict, branch eligibility is ambiguous for ECE, or evidence is partial.`,
-    `5. Include at least one exact verbatim quote from the page text inside "evidence" ([{ "field": "...", "quote": "..." }]).`,
-    `Return valid JSON matching this schema:`,
-    `{
-      "relevant": boolean,
-      "title": string,
-      "organization": string,
-      "subcategory": string | null,
-      "cycle_year": string,
-      "summary": string,
-      "eligibility_criteria": string,
-      "branch_eligibility": string,
-      "graduation_year_eligibility": string,
-      "location_mode": string,
-      "physical_test_required": boolean,
-      "official_notification_url": string,
-      "official_application_url": string,
-      "application_open_date": "YYYY-MM-DD" | null,
-      "application_deadline": "YYYY-MM-DD" | null,
-      "exam_date": "YYYY-MM-DD" | null,
-      "result_date": "YYYY-MM-DD" | null,
-      "programme_start_date": "YYYY-MM-DD" | null,
-      "programme_end_date": "YYYY-MM-DD" | null,
-      "date_notes": string,
-      "date_status": "confirmed" | "tentative" | "expected" | "unannounced",
-      "verification_status": "verified" | "tentative" | "awaiting_notification" | "needs_review" | "closed",
-      "profile_fit_verified": boolean,
-      "compensation": string | null,
-      "confidence": number,
-      "evidence": [{ "field": string, "quote": string }]
-    }`,
+    `4. Set "verification_status" to "verified" | "tentative" | "awaiting_notification" | "needs_review" | "closed".`,
+    `5. Include at least one exact verbatim quote from the page text inside "evidence".`,
     `Source URL: ${url}`,
     `Category hint: ${category}`,
     hintOrganization ? `Organization hint: ${hintOrganization}` : '',
@@ -364,16 +675,10 @@ export async function parseAndVerify(
         : 'Check official notification for exact eligibility.';
   const compensation = typeof parsed.compensation === 'string' && parsed.compensation.trim() ? parsed.compensation.trim() : null;
 
-  if (compensationBelowTarget(category, compensation, summary)) {
-    return null;
-  }
-
+  if (compensationBelowTarget(category, compensation, summary)) return null;
   const physicalRequired =
     Boolean(parsed.physical_test_required) || requiresPhysicalEnduranceTest(`${title} ${summary} ${eligibilityCriteria}`);
-  if (physicalRequired) {
-    // Section 6: Exclude recruitments requiring physical running/endurance tests
-    return null;
-  }
+  if (physicalRequired) return null;
 
   const openDate = toIso(typeof parsed.application_open_date === 'string' ? parsed.application_open_date : null);
   const deadline = toIso(typeof parsed.application_deadline === 'string' ? parsed.application_deadline : null);

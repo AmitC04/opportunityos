@@ -12,10 +12,14 @@ import {
 } from '../lib/dedupe.ts';
 import {
   compensationBelowTarget,
+  extractDatesFromText,
+  isEligibleIndiaOrRemoteLocation,
+  normalizeHumanDateToIso,
   quoteIsEvidence,
   requiresPhysicalEnduranceTest,
   titleGroundedInPage,
   toIso,
+  verifyOfficialAtsPosting,
 } from '../lib/verification.ts';
 import { chunkDomainClauses } from '../lib/discovery.ts';
 import { OFFICIAL_DOMAINS } from '../lib/sources.ts';
@@ -224,4 +228,56 @@ test('daily briefing builds accurate buckets and zero-discovery fallback message
   assert.equal(report.upcomingExams.in7Days.length, 1);
   assert.equal(report.personalizedOpportunities.eceMatches.length, 1);
   assert.equal(nextActionableDate(sampleOpp, '2026-12-22')?.date, '2026-12-24');
+});
+
+test('keyless official ATS and portal verifiers enforce India/Remote, entry-level, and strict date grounding', () => {
+  assert.equal(isEligibleIndiaOrRemoteLocation('Bangalore, IND'), true);
+  assert.equal(isEligibleIndiaOrRemoteLocation('Home based - Worldwide'), true);
+  assert.equal(isEligibleIndiaOrRemoteLocation('Remote - USA'), false);
+  assert.equal(isEligibleIndiaOrRemoteLocation('Remote - Brazil'), false);
+
+  assert.equal(normalizeHumanDateToIso('12 Jan 2027'), '2027-01-12');
+  assert.equal(normalizeHumanDateToIso('March 15, 2027'), '2027-03-15');
+  assert.equal(normalizeHumanDateToIso('11/02/2027'), '2027-02-11');
+
+  const dates = extractDatesFromText(
+    'Applications open on 8 Jan 2027 and last date to apply is 7 Feb 2027. Written exam date 14 Mar 2027.'
+  );
+  assert.equal(dates.openDate, '2027-01-08');
+  assert.equal(dates.deadline, '2027-02-07');
+  assert.equal(dates.examDate, '2027-03-14');
+
+  // Accepts verified India technical winter intern role
+  const acceptedIntern = verifyOfficialAtsPosting({
+    organization: 'Rubrik',
+    title: 'Software Engineer (CPD) - Winter Intern',
+    location: 'Bangalore',
+    descriptionText: 'B.Tech in CS/ECE/EE pursuing graduation. Stipend Rs. 1,00,000/month. Strong C++ / systems skills.',
+    applyUrl: 'https://boards.greenhouse.io/rubrik/jobs/12345',
+    officialHomeDomain: 'rubrik.com',
+  });
+  assert.ok(acceptedIntern);
+  assert.equal(acceptedIntern.category, 'internship');
+  assert.equal(acceptedIntern.verification_status, 'verified');
+
+  // Rejects senior/3+ yrs/sales/US-remote roles so junk never pollutes the dashboard
+  const rejectedSenior = verifyOfficialAtsPosting({
+    organization: 'Stripe',
+    title: 'Software Engineer, Core Technology',
+    location: 'Bengaluru',
+    descriptionText: 'We require 4+ years of industry experience building distributed systems.',
+    applyUrl: 'https://boards.greenhouse.io/stripe/jobs/999',
+    officialHomeDomain: 'stripe.com',
+  });
+  assert.equal(rejectedSenior, null);
+
+  const rejectedSales = verifyOfficialAtsPosting({
+    organization: 'Canonical',
+    title: 'Embedded Devices Software Solution Sales',
+    location: 'Home based - Worldwide',
+    descriptionText: 'Enterprise Linux sales engineer role.',
+    applyUrl: 'https://boards.greenhouse.io/canonical/jobs/888',
+    officialHomeDomain: 'canonical.com',
+  });
+  assert.equal(rejectedSales, null);
 });
