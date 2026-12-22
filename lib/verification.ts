@@ -1,3 +1,7 @@
+import crypto from 'node:crypto';
+import http from 'node:http';
+import https from 'node:https';
+import tls from 'node:tls';
 import OpenAI from 'openai';
 import { cleanTrackingUrl, todayInIST } from './dedupe';
 import { CANDIDATE_PROFILE, type Category, type DateStatus, type VerificationStatus } from './types';
@@ -508,7 +512,203 @@ export function deterministicVerifyPortalNotice(params: {
   };
 }
 
-async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 6000): Promise<Response> {
+const AIA_PEM_CACHE = new Map<string, string>();
+const MAX_AIA_CACHE = 64;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
+const AIA_MISSING_ISSUER_CODES = new Set([
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+]);
+
+async function resolveAiaChainForHost(hostname: string, maxHops = 2): Promise<string[]> {
+  const extraPems: string[] = [];
+  const visited = new Set<string>();
+
+  const peekAiaUris = () =>
+    new Promise<string[]>((resolve) => {
+      const socket = tls.connect(
+        {
+          host: hostname,
+          port: 443,
+          servername: hostname,
+          // Peek AIA URI header only (0 HTTP bytes sent); actual HTTPS connection below still validates rejectUnauthorized: true.
+          rejectUnauthorized: false,
+          secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
+          timeout: 4500,
+        },
+        () => {
+          const uris: string[] = [];
+          let current: tls.DetailedPeerCertificate | undefined = socket.getPeerCertificate(true);
+          for (let depth = 0; depth < 4 && current; depth++) {
+            const list = current.infoAccess?.['CA Issuers - URI'] || [];
+            uris.push(...list);
+            if (!current.issuerCertificate || current.issuerCertificate === current) break;
+            current = current.issuerCertificate;
+          }
+          socket.destroy();
+          resolve([...new Set(uris)]);
+        }
+      );
+      socket.on('error', () => resolve([]));
+      socket.on('timeout', () => {
+        socket.destroy();
+        resolve([]);
+      });
+    });
+
+  const queue = await peekAiaUris();
+  for (let hop = 0; hop < maxHops && queue.length > 0; hop++) {
+    const aiaUrl = queue.shift();
+    if (!aiaUrl || visited.has(aiaUrl) || !/^https?:\/\//i.test(aiaUrl)) continue;
+    visited.add(aiaUrl);
+    try {
+      let pem = AIA_PEM_CACHE.get(aiaUrl);
+      if (!pem) {
+        const res = await fetch(aiaUrl, { signal: AbortSignal.timeout(4000) });
+        if (!res.ok) continue;
+        const buf = Buffer.from(await res.arrayBuffer());
+        const asText = buf.toString('utf8');
+        pem = asText.includes('BEGIN CERTIFICATE') ? asText : new crypto.X509Certificate(buf).toString();
+        if (AIA_PEM_CACHE.size >= MAX_AIA_CACHE) {
+          const oldestKey = AIA_PEM_CACHE.keys().next().value;
+          if (oldestKey) AIA_PEM_CACHE.delete(oldestKey);
+        }
+        AIA_PEM_CACHE.set(aiaUrl, pem);
+      }
+      extraPems.push(pem);
+      const certObj = new crypto.X509Certificate(pem);
+      const parentUris = certObj.infoAccess?.match(/CA Issuers - URI:([^\s\n]+)/g) || [];
+      for (const m of parentUris) {
+        queue.push(m.replace('CA Issuers - URI:', '').trim());
+      }
+    } catch {
+      // Ignore individual AIA fetch errors cleanly
+    }
+  }
+
+  return extraPems;
+}
+
+function requestNodeHttpOnce(
+  targetUrl: string,
+  timeoutMs: number,
+  extraPems: string[],
+  hops = 0
+): Promise<{ status: number; finalUrl: string; contentType: string; bodyBuffer: Buffer }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(targetUrl);
+    const isHttps = parsed.protocol === 'https:';
+    const requester = isHttps ? https.get : http.get;
+
+    const req = requester(
+      targetUrl,
+      {
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/json;q=0.9,*/*;q=0.7',
+          'Accept-Language': 'en-IN,en;q=0.9',
+        },
+        timeout: timeoutMs,
+        ...(isHttps
+          ? {
+              rejectUnauthorized: true,
+              ca: extraPems.length ? [...tls.rootCertificates, ...extraPems] : undefined,
+              secureOptions: crypto.constants.SSL_OP_LEGACY_SERVER_CONNECT,
+            }
+          : {}),
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const location = res.headers.location;
+        if (status >= 300 && status < 400 && location && hops < 4) {
+          res.resume();
+          try {
+            const nextUrl = new URL(location, targetUrl).toString();
+            resolve(requestNodeHttpOnce(nextUrl, timeoutMs, extraPems, hops + 1));
+          } catch (err) {
+            reject(err);
+          }
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on('data', (chunk: Buffer) => {
+          if (total < MAX_BODY_BYTES) {
+            chunks.push(chunk);
+            total += chunk.length;
+          }
+        });
+        res.on('end', () => {
+          resolve({
+            status,
+            finalUrl: targetUrl,
+            contentType: String(res.headers['content-type'] || ''),
+            bodyBuffer: Buffer.concat(chunks),
+          });
+        });
+      }
+    );
+
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy(new Error(`Timeout after ${timeoutMs}ms`));
+    });
+  });
+}
+
+async function fetchViaNodeHttpsStrictAia(
+  url: string,
+  timeoutMs: number
+): Promise<{ status: number; finalUrl: string; contentType: string; bodyBuffer: Buffer }> {
+  try {
+    return await requestNodeHttpOnce(url, timeoutMs, []);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code || '';
+    if (url.startsWith('https://') && AIA_MISSING_ISSUER_CODES.has(code)) {
+      const aiaPems = await resolveAiaChainForHost(new URL(url).hostname);
+      if (aiaPems.length > 0) {
+        return await requestNodeHttpOnce(url, timeoutMs, aiaPems);
+      }
+    }
+    throw err;
+  }
+}
+
+function buildSuccessPageResult(params: {
+  url: string;
+  finalUrl: string;
+  status: number;
+  contentType: string;
+  rawText: string;
+}): PageFetchResult {
+  if (params.contentType.includes('application/pdf')) {
+    return {
+      ok: true,
+      status: params.status,
+      url: params.url,
+      finalUrl: params.finalUrl,
+      title: 'Official PDF Notification',
+      text: `Official PDF notice reachable at ${params.finalUrl}.`,
+      rawHtml: '',
+      contentType: params.contentType,
+    };
+  }
+  const { title, text } = stripHtmlToText(params.rawText);
+  return {
+    ok: true,
+    status: params.status,
+    url: params.url,
+    finalUrl: params.finalUrl,
+    title,
+    text: text.slice(0, 18000),
+    rawHtml: params.rawText.slice(0, 80000),
+    contentType: params.contentType,
+  };
+}
+
+async function fetchWithRetry(url: string, maxAttempts = 2, timeoutMs = 7000): Promise<Response> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController();
@@ -555,8 +755,11 @@ export async function fetchOfficialPage(
     return { ok: false, status: 0, url, finalUrl: url, title: '', text: '', rawHtml: '', contentType: '', error: 'Invalid URL' };
   }
 
+  const maxAttempts = options?.maxAttempts ?? 2;
+  const timeoutMs = options?.timeoutMs ?? 7000;
+
   try {
-    const response = await fetchWithRetry(url, options?.maxAttempts ?? 2, options?.timeoutMs ?? 6000);
+    const response = await fetchWithRetry(url, maxAttempts, timeoutMs);
     const contentType = response.headers.get('content-type') || '';
 
     if (!response.ok) {
@@ -573,43 +776,52 @@ export async function fetchOfficialPage(
       };
     }
 
-    if (contentType.includes('application/pdf')) {
-      return {
-        ok: true,
-        status: response.status,
-        url,
-        finalUrl: response.url || url,
-        title: 'Official PDF Notification',
-        text: `Official PDF notice reachable at ${response.url || url}.`,
-        rawHtml: '',
-        contentType,
-      };
-    }
-
-    const rawHtml = await response.text();
-    const { title, text } = stripHtmlToText(rawHtml);
-    return {
-      ok: true,
-      status: response.status,
+    const rawText = contentType.includes('application/pdf') ? '' : await response.text();
+    return buildSuccessPageResult({
       url,
       finalUrl: response.url || url,
-      title,
-      text: text.slice(0, 18000),
-      rawHtml: rawHtml.slice(0, 80000),
+      status: response.status,
       contentType,
-    };
-  } catch (error) {
-    return {
-      ok: false,
-      status: 0,
-      url,
-      finalUrl: url,
-      title: '',
-      text: '',
-      rawHtml: '',
-      contentType: '',
-      error: error instanceof Error ? error.message : String(error),
-    };
+      rawText,
+    });
+  } catch (primaryError) {
+    // Fallback to Node https with legacy renegotiation + strict AIA intermediate cert resolution for Indian govt portals
+    try {
+      const legacyRes = await fetchViaNodeHttpsStrictAia(url, timeoutMs);
+      if (legacyRes.status < 200 || legacyRes.status >= 400) {
+        return {
+          ok: false,
+          status: legacyRes.status,
+          url,
+          finalUrl: legacyRes.finalUrl,
+          title: '',
+          text: '',
+          rawHtml: '',
+          contentType: legacyRes.contentType,
+          error: `HTTP ${legacyRes.status}`,
+        };
+      }
+      const rawText = legacyRes.contentType.includes('application/pdf') ? '' : legacyRes.bodyBuffer.toString('utf8');
+      return buildSuccessPageResult({
+        url,
+        finalUrl: legacyRes.finalUrl,
+        status: legacyRes.status,
+        contentType: legacyRes.contentType,
+        rawText,
+      });
+    } catch {
+      return {
+        ok: false,
+        status: 0,
+        url,
+        finalUrl: url,
+        title: '',
+        text: '',
+        rawHtml: '',
+        contentType: '',
+        error: primaryError instanceof Error ? primaryError.message : String(primaryError),
+      };
+    }
   }
 }
 

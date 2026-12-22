@@ -27,7 +27,7 @@ import {
 
 const DOMAIN_BATCH_SIZE = 8;
 const CONCURRENCY = 5;
-const DISCOVERY_BUDGET_MS = 28000;
+const DISCOVERY_BUDGET_MS = 35000;
 const LOCK_STALE_MS = 3 * 60 * 1000;
 const MAX_REFRESH_PER_RUN = 12;
 const MAX_PRIMARY_PORTALS_PER_RUN = 18;
@@ -485,10 +485,18 @@ export function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Arra
 
   while ((match = anchorRegex.exec(bodyOnly)) !== null && links.length < 6) {
     const href = match[1].trim();
-    const label = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const label = match[2]
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/\s+/g, ' ')
+      .replace(/^view\s*exam\s*details\s*/i, '')
+      .replace(/\s*read\s*more$/i, '')
+      .trim();
     if (!href || href === '#' || href.startsWith('#') || href.startsWith('javascript:') || label.length < 16) continue;
     if (
       /^(apply\s*online|read\s*more|exam\s*centers?|recruitment\s*calendar|home|click\s*here|view\s*all|status\s*of\s*recruitment\s*cases|online\s*recruitment\s*application)/i.test(
+        label
+      ) ||
+      /\b(shortlisted|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
         label
       )
     ) {
@@ -584,7 +592,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
     if (Date.now() - startedAt > DISCOVERY_BUDGET_MS * 0.35) return;
     result.sourcesScanned++;
 
-    const page = await fetchOfficialPage(entry.url, { maxAttempts: 1, timeoutMs: 4500 });
+    const page = await fetchOfficialPage(entry.url, { maxAttempts: 2, timeoutMs: 7000 });
     if (!page.ok) {
       result.failedSources.push(`${entry.url} (${page.error || `HTTP ${page.status}`})`);
       return;
@@ -693,7 +701,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
       return;
     }
 
-    const page = await fetchOfficialPage(portal.url, { maxAttempts: 1, timeoutMs: 4500 });
+    const page = await fetchOfficialPage(portal.url, { maxAttempts: 2, timeoutMs: 7000 });
     if (!page.ok) {
       result.failedSources.push(`${portal.url} (${page.error || `HTTP ${page.status}`})`);
       return;

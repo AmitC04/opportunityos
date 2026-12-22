@@ -323,11 +323,14 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
   const samplePortalHtml = `
     <header><nav><a href="/apply">Apply Online</a><a href="/centers">Exam Centers</a></nav></header>
     <main>
-      <a href="/Advt2027.html">Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment</a>
+      <a href="/Shortlist2026.html">Advt No. ISRO:ICRB:03:2026 candidates shortlisted for interview Read More</a>
+      <a href="/events">OpenSSF Events Calendar 2027</a>
+      <a href="/Advt2027.html">View Exam Details Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment Read More</a>
       <a href="/schedule.html">GATE 2027 Examination Schedule and Notification Details</a>
     </main>
   `;
   const links = extractPortalNoticeLinks('https://www.isro.gov.in/Careers.html', samplePortalHtml);
   assert.equal(links.length, 2);
   assert.equal(links[0].url, 'https://www.isro.gov.in/Advt2027.html');
+  assert.equal(links[0].label, 'Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment');
 });

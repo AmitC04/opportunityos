@@ -9,7 +9,7 @@ export const OFFICIAL_DOMAINS: Record<Category, string[]> = {
     'dda.gov.in', 'mha.gov.in', 'meity.gov.in', 'nielit.gov.in', 'cdac.in', 'nic.in', 'pib.gov.in',
     'psc.ap.gov.in', 'appsc.gov.in', 'apsc.nic.in', 'bpsc.bihar.gov.in', 'psc.cg.gov.in',
     'gpsc.goa.gov.in', 'gpsc.gujarat.gov.in', 'ojas.gujarat.gov.in', 'hpsc.gov.in', 'hppsc.hp.gov.in', 'jkpsc.nic.in',
-    'jpsc.gov.in', 'kpsc.kar.nic.in', 'keralapsc.gov.in', 'mppsc.mp.gov.in', 'mpsc.gov.in',
+    'jpsc.gov.in', 'kpsc.kar.nic.in', 'kpsc.karnataka.gov.in', 'keralapsc.gov.in', 'mppsc.mp.gov.in', 'mpsc.gov.in',
     'mpscmanipur.gov.in', 'mpsc.meghalaya.gov.in', 'mpsc.mizoram.gov.in', 'npsc.nagaland.gov.in',
     'opsc.gov.in', 'ppsc.gov.in', 'rpsc.rajasthan.gov.in', 'spsc.sikkim.gov.in', 'tnpsc.gov.in',
     'tnpscexams.in', 'tgpsc.gov.in', 'tpsc.tripura.gov.in', 'uppsc.up.nic.in', 'psc.uk.gov.in', 'psc.wb.gov.in',
@@ -17,7 +17,7 @@ export const OFFICIAL_DOMAINS: Record<Category, string[]> = {
   ],
   psu: [
     'careers.bhel.in', 'barc.gov.in', 'barcocesexam.in', 'isro.gov.in', 'drdo.gov.in', 'rac.gov.in',
-    'careers.ntpc.co.in', 'powergrid.in', 'ongcindia.com', 'coalindia.in', 'gailonline.com',
+    'careers.ntpc.co.in', 'ntpc.co.in', 'powergrid.in', 'ongcindia.com', 'coalindia.in', 'gailonline.com',
     'nhpcindia.com', 'careers.iocl.com', 'ecil.co.in', 'bel-india.in', 'hal-india.co.in',
     'aai.aero', 'nalcoindia.com', 'npcilcareers.co.in', 'nhai.gov.in',
   ],
@@ -30,8 +30,8 @@ export const OFFICIAL_DOMAINS: Record<Category, string[]> = {
     'ceed.iitb.ac.in', 'uceed.iitb.ac.in', 'admissions.nid.edu', 'nbhm.dae.gov.in', 'nbhmexam.puchd.ac.in',
     'isical.ac.in', 'admission.isical.ac.in', 'cmi.ac.in', 'admissions.cusat.ac.in', 'jest.org.in',
     'tifr.res.in', 'bitsadmission.com', 'coap.iitm.ac.in', 'ccmt.admissions.nic.in',
-    'tancet.annauniv.edu', 'cetonline.karnataka.gov.in', 'nimcet.admissions.nic.in',
-    'cets.apsche.ap.gov.in', 'pgecet.tsche.ac.in', 'icet.tsche.ap.gov.in',
+    'tancet.annauniv.edu', 'cetonline.karnataka.gov.in', 'admissions.nic.in', 'nimcet.admissions.nic.in',
+    'cets.apsche.ap.gov.in', 'tgche.ac.in', 'pgecet.tgche.ac.in', 'icet.tgche.ac.in', 'pgecet.tsche.ac.in', 'icet.tsche.ap.gov.in',
     'cetcell.mahacet.org', 'ojee.nic.in',
   ],
   open_source: [

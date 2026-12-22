@@ -110,6 +110,7 @@ type ScanReport = {
   skipped: number;
   reminders: number;
   errors: string[];
+  failedSources?: string[];
   message?: string;
 };
 
@@ -491,17 +492,13 @@ export default function Dashboard() {
       if (!r.ok) throw new Error(typeof data.error === 'string' ? data.error : `Scan failed (HTTP ${r.status}).`);
       const d = data.discovery || { sourcesScanned: 0, added: 0, updated: 0, skipped: 0, failedSources: [], errors: [] };
       const rem = data.reminders || { sent: 0 };
-      const combinedIssues = [
-        ...(Array.isArray(d.errors) ? d.errors.map(String) : []),
-        ...(Array.isArray(d.failedSources) && d.failedSources.length > 0
-          ? [`Unreachable external portal(s): ${d.failedSources.slice(0, 4).join(' · ')}`]
-          : []),
-      ];
+      const hardErrorsList = Array.isArray(d.errors) ? d.errors.map(String) : [];
+      const failedSourcesList = Array.isArray(d.failedSources) ? d.failedSources.map(String) : [];
       const completedAt = data.scanRun?.completed_at || new Date().toISOString();
-      const hardErrors = Array.isArray(d.errors) && d.errors.length > 0;
+      const hardErrors = hardErrorsList.length > 0;
       const status: ScanReport['status'] = hardErrors
         ? 'partial'
-        : combinedIssues.length > 0 && d.added === 0 && d.updated === 0
+        : failedSourcesList.length > 0 && d.added === 0 && d.updated === 0
           ? 'partial'
           : 'success';
 
@@ -514,9 +511,10 @@ export default function Dashboard() {
         updated: Number(d.updated || 0),
         skipped: Number(d.skipped || 0),
         reminders: Number(rem.sent || rem.recalculated || 0),
-        errors: combinedIssues,
+        errors: hardErrorsList,
+        failedSources: failedSourcesList,
         message: hardErrors
-          ? `Scan completed with ${d.errors.length} issue(s).`
+          ? `Scan completed with ${hardErrorsList.length} error(s).`
           : `Scan complete · ${Number(d.sourcesScanned || 0)} official sources checked · ${Number(d.added || 0)} verified & added.`,
       };
       setScanReport(report);
@@ -1893,17 +1891,27 @@ function ScanStatusPanel({
             <b>{report.skipped}</b>
           </div>
           <div>
-            <span>Notes / errors</span>
+            <span>Errors</span>
             <b>{report.errors.length}</b>
           </div>
         </div>
       )}
       {report.errors.length > 0 && (
         <div className="scan-errors">
-          <b>Source notes</b>
+          <b>Error details</b>
           <ul>
             {report.errors.map((err, idx) => (
               <li key={`${idx}-${err.slice(0, 24)}`}>{err}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {report.failedSources && report.failedSources.length > 0 && (
+        <div className="scan-errors">
+          <b>External portal notices ({report.failedSources.length} temporary timeout/unreachable)</b>
+          <ul>
+            {report.failedSources.slice(0, 4).map((src, idx) => (
+              <li key={`${idx}-${src.slice(0, 24)}`}>{src}</li>
             ))}
           </ul>
         </div>
