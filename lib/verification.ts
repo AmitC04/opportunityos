@@ -772,6 +772,11 @@ function buildSuccessPageResult(params: {
     };
   }
   const { title, text } = stripHtmlToText(params.rawText);
+  const compactHtml = params.rawText
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/\s+/g, ' ');
   return {
     ok: true,
     status: params.status,
@@ -779,7 +784,7 @@ function buildSuccessPageResult(params: {
     finalUrl: params.finalUrl,
     title,
     text: text.slice(0, 18000),
-    rawHtml: params.rawText.slice(0, 80000),
+    rawHtml: compactHtml.slice(0, 140000),
     contentType: params.contentType,
   };
 }
