@@ -218,26 +218,44 @@ export default function OpportunityDetail({ id }: { id: string }) {
           <dl className="kv-grid">
             <div>
               <dt>Applications Open</dt>
-              <dd>{opportunity.application_open_date || 'TBA'}</dd>
+              <dd>
+                {opportunity.application_open_date
+                  ? opportunity.date_status === 'tentative'
+                    ? `${opportunity.application_open_date} (Tentative — not officially released)`
+                    : opportunity.application_open_date
+                  : 'Not released yet'}
+              </dd>
             </div>
             <div>
               <dt>Application Deadline</dt>
-              <dd>{opportunity.application_deadline || 'TBA / Rolling'}</dd>
+              <dd>
+                {opportunity.application_deadline
+                  ? opportunity.date_status === 'tentative'
+                    ? `${opportunity.application_deadline} (Tentative — not officially released)`
+                    : opportunity.application_deadline
+                  : 'Not released yet'}
+              </dd>
             </div>
             <div>
               <dt>Exam Date</dt>
-              <dd>{opportunity.exam_date || 'TBA / N/A'}</dd>
+              <dd>
+                {opportunity.exam_date
+                  ? opportunity.date_status === 'tentative'
+                    ? `${opportunity.exam_date} (Tentative — not officially released)`
+                    : opportunity.exam_date
+                  : 'Not released yet'}
+              </dd>
             </div>
             <div>
               <dt>Result Date</dt>
-              <dd>{opportunity.result_date || 'TBA'}</dd>
+              <dd>{opportunity.result_date || 'Not released yet'}</dd>
             </div>
             <div>
               <dt>Programme Window</dt>
               <dd>
                 {opportunity.programme_start_date
-                  ? `${opportunity.programme_start_date} – ${opportunity.programme_end_date || 'TBA'}`
-                  : 'N/A'}
+                  ? `${opportunity.programme_start_date} – ${opportunity.programme_end_date || 'Not released yet'}`
+                  : 'Not released yet'}
               </dd>
             </div>
             <div>
@@ -246,7 +264,13 @@ export default function OpportunityDetail({ id }: { id: string }) {
             </div>
             <div>
               <dt>Date Certainty</dt>
-              <dd>{opportunity.date_status}</dd>
+              <dd>
+                {opportunity.date_status === 'confirmed'
+                  ? 'Confirmed (Official)'
+                  : opportunity.date_status === 'tentative'
+                    ? 'Tentative (Official notification not released yet)'
+                    : 'Not released yet'}
+              </dd>
             </div>
             <div>
               <dt>Last Checked</dt>

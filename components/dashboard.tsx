@@ -984,8 +984,8 @@ export default function Dashboard() {
                                 <b>{item.title}</b>
                               </Link>
                               <small>
-                                {item.organization} · Opens {item.application_open_date || 'TBA'} · Closes{' '}
-                                {item.application_deadline || 'Rolling'} · {item.branch_eligibility}
+                                {item.organization} · Opens {item.application_open_date || 'Not released yet'} · Closes{' '}
+                                {item.application_deadline || 'Not released yet'} · {item.branch_eligibility}
                               </small>
                             </li>
                           ))}
@@ -1071,7 +1071,7 @@ export default function Dashboard() {
                                 <b>{item.title}</b>
                               </Link>
                               <small>
-                                {item.location_mode} · {item.application_deadline || item.exam_date || 'Monitored'}
+                                {item.location_mode} · {item.application_deadline || item.exam_date || 'Dates not released yet'}
                               </small>
                             </li>
                           ))}
@@ -1692,6 +1692,7 @@ function OpportunityRow({
         <p>
           {item.organization || categoryMeta[item.category]?.label} <span>·</span> {milestone.label}{' '}
           {displayDate(milestone.date)}
+          {item.date_status === 'tentative' ? ' (Tentative — not officially released)' : ''}
         </p>
       </div>
       <div className="op-deadline">
@@ -1744,22 +1745,33 @@ function OpportunityCard({
         </div>
       )}
       <div className="date-chips">
-        {item.application_deadline && (
+        {item.application_deadline ? (
           <span>
             <Clock3 size={13} />
-            Apply by {displayDate(item.application_deadline)}
+            {item.date_status === 'tentative' || item.verification_status === 'tentative'
+              ? `Expected close ${displayDate(item.application_deadline)} (Tentative)`
+              : `Apply by ${displayDate(item.application_deadline)}`}
+          </span>
+        ) : (
+          <span>
+            <Clock3 size={13} />
+            Deadline: Not released yet
           </span>
         )}
         {item.exam_date && (
           <span>
             <GraduationCap size={13} />
-            Exam {displayDate(item.exam_date)}
+            {item.date_status === 'tentative' || item.verification_status === 'tentative'
+              ? `Expected Exam ${displayDate(item.exam_date)} (Tentative)`
+              : `Exam ${displayDate(item.exam_date)}`}
           </span>
         )}
         {item.application_open_date && (
           <span>
             <ArrowUpRight size={13} />
-            Opens {displayDate(item.application_open_date)}
+            {item.date_status === 'tentative' || item.verification_status === 'tentative'
+              ? `Expected open ${displayDate(item.application_open_date)}`
+              : `Opens ${displayDate(item.application_open_date)}`}
           </span>
         )}
         {item.compensation && <span>{item.compensation}</span>}

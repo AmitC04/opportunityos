@@ -20,6 +20,7 @@ import {
   fetchOfficialPage,
   parseAndVerify,
   stripHtmlToText,
+  titleGroundedInPage,
   toIso,
   verifyOfficialAtsPosting,
   type VerifiedOpportunity,
@@ -471,6 +472,34 @@ function parsePibRssItems(xml: string): Array<{ title: string; link: string; des
   return items.slice(0, 6);
 }
 
+export function shouldApplyKeylessDateUpdate(
+  row: Pick<Opportunity, 'title' | 'cycle_year' | 'application_deadline' | 'verification_status'>,
+  extracted: { deadline: string | null; isTentative: boolean; evidenceQuote: string | null },
+  pageText: string,
+  today: string
+): boolean {
+  if (!extracted.deadline || extracted.deadline === row.application_deadline || extracted.isTentative) {
+    return false;
+  }
+  // Never overwrite awaiting_notification with an already-expired prior notice date
+  if (row.verification_status === 'awaiting_notification' && extracted.deadline < today) {
+    return false;
+  }
+  const ev = extracted.evidenceQuote || '';
+  // Require date evidence sentence to explicitly reference this exact opportunity title so general recruitment listings never cross-contaminate
+  if (!titleGroundedInPage(row.title, ev)) {
+    return false;
+  }
+  // Guard 2027 cycle records against outdated 2025/2026 notices still visible on the portal
+  if (/2027/.test(`${row.title} ${row.cycle_year}`) && /\b2025\b|\b2026\b/.test(ev) && !/\b2027\b/.test(ev) && row.verification_status === 'awaiting_notification') {
+    return false;
+  }
+  if (!titleGroundedInPage(row.title, pageText.slice(0, 12000))) {
+    return false;
+  }
+  return true;
+}
+
 export function extractPortalNoticeLinks(
   baseUrl: string,
   rawHtml: string
@@ -499,7 +528,7 @@ export function extractPortalNoticeLinks(
       /^(apply\s*online|read\s*more|exam\s*centers?|recruitment\s*calendar|home|click\s*here|view\s*all|status\s*of\s*recruitment\s*cases|online\s*recruitment\s*application)/i.test(
         label
       ) ||
-      /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
+      /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
         label
       )
     ) {
@@ -630,9 +659,9 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
           result.errors.push(`${row.title}: ${error instanceof Error ? error.message : String(error)}`);
         }
       } else {
-        // Keyless deterministic date verification on live fetched HTML
+        // Keyless deterministic date verification on live fetched HTML (strictly grounded per opportunity)
         const extracted = extractDatesFromText(page.text);
-        if (extracted.deadline && extracted.deadline !== row.application_deadline && !extracted.isTentative) {
+        if (shouldApplyKeylessDateUpdate(row, extracted, page.text, today) && extracted.deadline) {
           const nextState = { ...(row.reminder_state || {}) };
           for (const k of Object.keys(nextState)) {
             if (k.startsWith('application_deadline:')) delete nextState[k];
@@ -658,6 +687,9 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
             .from('opportunities')
             .update({
               application_deadline: extracted.deadline,
+              date_status: 'confirmed',
+              dates_verified: true,
+              verification_status: extracted.deadline < today ? 'closed' : 'verified',
               reminder_state: nextState,
               last_verified_at: checkedIso,
             })

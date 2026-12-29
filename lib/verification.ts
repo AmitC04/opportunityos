@@ -470,7 +470,7 @@ export function deterministicVerifyPortalNotice(params: {
     .trim();
 
   if (
-    /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
+    /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
       title
     )
   ) {

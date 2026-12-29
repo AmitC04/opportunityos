@@ -28,6 +28,7 @@ import {
   chunkDomainClauses,
   extractPortalNoticeLinks,
   isPrimaryCategory,
+  shouldApplyKeylessDateUpdate,
   verifyGsocProgramPayload,
 } from '../lib/discovery.ts';
 import { OFFICIAL_DOMAINS, OFFICIAL_PORTAL_FEEDS } from '../lib/sources.ts';
@@ -378,4 +379,34 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
     pageText: 'List of rejected applications last date 14 Nov 2026.',
   });
   assert.equal(rejectedExpiredNotice, null);
+
+  // Guard against multi-post portals stamping unrelated/2026 cycle dates onto awaiting_notification rows
+  assert.equal(
+    shouldApplyKeylessDateUpdate(
+      {
+        title: 'ESIC Social Security Officer (SSO) & Graduate Posts 2027',
+        cycle_year: '2027',
+        application_deadline: null,
+        verification_status: 'awaiting_notification',
+      },
+      { deadline: '2026-12-29', isTentative: false, evidenceQuote: 'Contractual Nurse Recruitment Last date 29 Dec 2026' },
+      'ESIC Recruitments Contractual Nurse Recruitment Last date 29 Dec 2026',
+      '2026-12-29'
+    ),
+    false
+  );
+  assert.equal(
+    shouldApplyKeylessDateUpdate(
+      {
+        title: 'Season of KDE 2027',
+        cycle_year: '2027',
+        application_deadline: null,
+        verification_status: 'awaiting_notification',
+      },
+      { deadline: '2027-01-14', isTentative: false, evidenceQuote: 'Season of KDE 2026 cycle Last date 14 Jan' },
+      'Season of KDE 2026 cycle Last date 14 Jan',
+      '2026-12-29'
+    ),
+    false
+  );
 });
