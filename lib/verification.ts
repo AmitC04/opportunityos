@@ -470,7 +470,7 @@ export function deterministicVerifyPortalNotice(params: {
     .trim();
 
   if (
-    /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
+    /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|exam\s*calendar|stay\s*updated|no\s*candidates\s*are\s*qualified|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
       title
     )
   ) {
@@ -487,7 +487,10 @@ export function deterministicVerifyPortalNotice(params: {
   }
 
   const today = todayInIST();
-  if (extracted.deadline && extracted.deadline < today && (!extracted.examDate || extracted.examDate < today)) {
+  if (extracted.deadline && extracted.deadline < today) {
+    return null;
+  }
+  if (!extracted.deadline && (!extracted.examDate || extracted.examDate < today) && (!extracted.openDate || extracted.openDate < today)) {
     return null;
   }
   const status: VerificationStatus =

@@ -210,6 +210,10 @@ async function upsertVerifiedCandidate(params: {
   const existing = byDedupeKey.get(dedupeKey) || byUrl.get(cleanSrc);
 
   if (existing) {
+    if (existing.archived) {
+      result.skipped++;
+      return;
+    }
     const changed = datesDiffer(existing, verified);
     if (!changed && existing.verification_status === verified.verification_status) {
       result.skipped++;
@@ -528,7 +532,7 @@ export function extractPortalNoticeLinks(
       /^(apply\s*online|read\s*more|exam\s*centers?|recruitment\s*calendar|home|click\s*here|view\s*all|status\s*of\s*recruitment\s*cases|online\s*recruitment\s*application)/i.test(
         label
       ) ||
-      /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
+      /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|exam\s*calendar|stay\s*updated|no\s*candidates\s*are\s*qualified|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information|ldce|limited\s*departmental|departmental\s*competitive)\b/i.test(
         label
       )
     ) {
@@ -584,13 +588,12 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
   // Phase 0: Close expired applications automatically
   result.closedMarked = await closeExpiredOpportunities(today);
 
-  // Load current records for deduplication and staleness monitoring
+  // Load all records (including archived) for deduplication so archived noise is never re-added
   const { data: existingData, error: existingErr } = await client
     .from('opportunities')
     .select(
       'id, dedupe_key, title, category, subcategory, organization, cycle_year, source_url, official_notification_url, application_open_date, application_deadline, exam_date, result_date, date_status, verification_status, user_status, reminder_state, last_verified_at, archived'
     )
-    .eq('archived', false)
     .order('last_verified_at', { ascending: true, nullsFirst: true });
 
   if (existingErr) throw existingErr;
@@ -606,7 +609,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
   }
 
   // Phase 1: Monitor existing open/tentative records (Primary categories first: Govt, PSU, PG Entrance, Open Source)
-  const openRows = existingRows.filter((row) => row.verification_status !== 'closed');
+  const openRows = existingRows.filter((row) => !row.archived && row.verification_status !== 'closed');
   openRows.sort((a, b) => {
     const pa = isPrimaryCategory(a.category) ? 0 : 1;
     const pb = isPrimaryCategory(b.category) ? 0 : 1;
