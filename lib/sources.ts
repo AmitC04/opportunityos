@@ -116,6 +116,7 @@ export const OFFICIAL_PORTAL_FEEDS: OfficialPortalFeed[] = [
   { organization: 'OpenSSF', category: 'fellowship', subcategory: 'Open Source Security Mentorship', url: 'https://openssf.org/', kind: 'portal_html' },
 
   // PG Entrance Examinations (M.Tech / ME / MS / MSc / MBA)
+  { organization: 'National Testing Agency (NTA Master)', category: 'pg_entrance', subcategory: 'National Entrance Examinations', url: 'https://exams.nta.ac.in/', kind: 'portal_html' },
   { organization: 'IIT Madras (GATE 2027)', category: 'pg_entrance', subcategory: 'M.Tech / ME / MS / PSU', url: 'https://gate2027.iitm.ac.in/', kind: 'portal_html' },
   { organization: 'IIT Kharagpur (JAM 2027)', category: 'pg_entrance', subcategory: 'MSc / Joint M.Tech / PhD', url: 'https://jam.iitkgp.ac.in/', kind: 'portal_html' },
   { organization: 'National Testing Agency (CUET-PG)', category: 'pg_entrance', subcategory: 'MSc / MBA / Central PG', url: 'https://exams.nta.nic.in/cuet-pg/', kind: 'portal_html' },

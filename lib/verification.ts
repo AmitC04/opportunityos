@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import http from 'node:http';
 import https from 'node:https';
 import tls from 'node:tls';
+import zlib from 'node:zlib';
 import OpenAI from 'openai';
 import { cleanTrackingUrl, todayInIST } from './dedupe';
 import { CANDIDATE_PROFILE, type Category, type DateStatus, type VerificationStatus } from './types';
@@ -82,8 +83,10 @@ export function normalizeHumanDateToIso(raw: string): string | null {
   const isoDirect = toIso(raw);
   if (isoDirect) return isoDirect;
 
-  // DD Mon YYYY or DD Month YYYY (e.g., 12 Jan 2027)
-  const dmyWord = raw.match(/\b(\d{1,2})\s+([A-Za-z]{3,9})[,\s]+(202[6-9])\b/);
+  const cleaned = raw.replace(/\b(\d{1,2})\s*(?:st|nd|rd|th)\b/gi, '$1').replace(/\s+/g, ' ').trim();
+
+  // DD Mon YYYY or DD Month YYYY (e.g., 12 Jan 2027, 10th November 2026)
+  const dmyWord = cleaned.match(/\b(\d{1,2})\s+([A-Za-z]{3,9})[,\s]+(202[6-9])\b/);
   if (dmyWord) {
     const mon = MONTHS[dmyWord[2].toLowerCase()];
     const day = Number(dmyWord[1]);
@@ -93,7 +96,7 @@ export function normalizeHumanDateToIso(raw: string): string | null {
   }
 
   // Month DD, YYYY (e.g., March 15, 2027)
-  const mdyWord = raw.match(/\b([A-Za-z]{3,9})\s+(\d{1,2})[,\s]+(202[6-9])\b/);
+  const mdyWord = cleaned.match(/\b([A-Za-z]{3,9})\s+(\d{1,2})[,\s]+(202[6-9])\b/);
   if (mdyWord) {
     const mon = MONTHS[mdyWord[1].toLowerCase()];
     const day = Number(mdyWord[2]);
@@ -103,7 +106,7 @@ export function normalizeHumanDateToIso(raw: string): string | null {
   }
 
   // DD/MM/YYYY or DD-MM-YYYY or DD.MM.YYYY
-  const dmyNum = raw.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](202[6-9])\b/);
+  const dmyNum = cleaned.match(/\b(\d{1,2})[\/.-](\d{1,2})[\/.-](202[6-9])\b/);
   if (dmyNum) {
     const day = Number(dmyNum[1]);
     const month = Number(dmyNum[2]);
@@ -385,7 +388,7 @@ export function extractDatesFromText(pageText: string): {
 } {
   const clean = pageText.replace(/\s+/g, ' ').trim();
   const datePattern =
-    /\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[,\s]+202[6-9]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2}[,\s]+202[6-9]|\d{1,2}[\/.-]\d{1,2}[\/.-]202[6-9]|202[6-9]-\d{2}-\d{2})\b/gi;
+    /\b(?:\d{1,2}\s*(?:st|nd|rd|th)?\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*[,\s]+202[6-9]|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)[a-z]*\s+\d{1,2}\s*(?:st|nd|rd|th)?[,\s]+202[6-9]|\d{1,2}[\/.-]\d{1,2}[\/.-]202[6-9]|202[6-9]-\d{2}-\d{2})\b/gi;
 
   let openDate: string | null = null;
   let deadline: string | null = null;
@@ -400,7 +403,7 @@ export function extractDatesFromText(pageText: string): {
     if (!iso || iso < '2026-10-01') continue;
 
     const idx = m.index ?? 0;
-    const rawPrefix = clean.slice(Math.max(0, idx - 65), idx);
+    const rawPrefix = clean.slice(Math.max(0, idx - 80), idx);
     // Split on sentence boundaries AND conjunctions between clauses so "X on DATE1 and Y by DATE2" doesn't cross over
     const clause = (rawPrefix.split(/[.;|\n]|\band\b/i).pop() || rawPrefix).trim();
     const localCtx = `${clause} ${raw}`.trim();
@@ -412,7 +415,7 @@ export function extractDatesFromText(pageText: string): {
 
     if (
       !deadline &&
-      /\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until)|submission\s*ends)\b|(?:\bto\s+$|\s+-\s+$)/i.test(
+      /\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until|up\s*to)|submission\s*(?:ends|deadline|last\s*date|till)|valid\s*(?:till|until|up\s*to)|on\s*or\s*before|latest\s*by|end\s*date|extended\s*(?:till|to|up\s*to))\b|(?:\bto\s*:?$|\s+-\s+$)/i.test(
         lowerPrefix
       )
     ) {
@@ -420,7 +423,7 @@ export function extractDatesFromText(pageText: string): {
       if (!evidenceQuote) evidenceQuote = localCtx;
     } else if (
       !examDate &&
-      /\b(?:exam(?:ination)?\s*date|written\s*exam|test\s*date|cbt\s*(?:on|date)|written\s*test|scheduled\s*(?:for|on))\b/i.test(
+      /\b(?:exam(?:ination)?\s*(?:date|schedule)|commencement\s*of\s*exam(?:ination)?|written\s*exam|test\s*date|cbt\s*(?:on|date)|written\s*test|scheduled\s*(?:for|on))\b/i.test(
         lowerPrefix
       )
     ) {
@@ -428,7 +431,7 @@ export function extractDatesFromText(pageText: string): {
       if (!evidenceQuote) evidenceQuote = localCtx;
     } else if (
       !openDate &&
-      /\b(?:open(?:s|ing)?(?:\s*on|\s*from)?|commences?|registration\s*starts?|application\s*(?:starts?|window)|begins?\s*(?:on|from)?)\b/i.test(
+      /\b(?:open(?:s|ing)?(?:\s*on|\s*from)?|commences?|registration\s*starts?|application\s*(?:starts?|window)|starts?\s*(?:from|on)|begins?\s*(?:on|from)?)\b/i.test(
         lowerPrefix
       )
     ) {
@@ -447,16 +450,17 @@ export function deterministicVerifyPortalNotice(params: {
   organization: string;
   title: string;
   pageText: string;
+  contextText?: string;
 }): VerifiedOpportunity | null {
   const cleanUrl = cleanTrackingUrl(params.url);
   const title = params.title.trim();
-  const pageText = params.pageText.replace(/\s+/g, ' ').trim();
+  const combinedText = `${params.contextText || ''} ${params.pageText}`.replace(/\s+/g, ' ').trim();
 
-  if (!title || pageText.length < 100) return null;
-  if (!titleGroundedInPage(title, pageText)) return null;
-  if (requiresPhysicalEnduranceTest(`${title} ${pageText.slice(0, 3000)}`)) return null;
+  if (!title || combinedText.length < 70) return null;
+  if (!titleGroundedInPage(title, combinedText)) return null;
+  if (requiresPhysicalEnduranceTest(`${title} ${combinedText.slice(0, 3000)}`)) return null;
 
-  const extracted = extractDatesFromText(pageText);
+  const extracted = extractDatesFromText(combinedText);
   // Strict bar: only add brand-new portal notices when at least one verifiable future date OR active open notification context exists
   if (!extracted.deadline && !extracted.examDate && !extracted.openDate) {
     return null;
@@ -478,10 +482,10 @@ export function deterministicVerifyPortalNotice(params: {
     subcategory: params.subcategory,
     organization: params.organization,
     cycle_year: '2027',
-    summary: `Verified from official portal (${params.organization}): ${pageText.slice(0, 180)}...`,
+    summary: `Verified from official portal (${params.organization}): ${combinedText.slice(0, 180)}...`,
     eligibility_summary: 'Check official notice PDF/page for B.Tech ECE and 2027 batch eligibility.',
     eligibility_criteria: `Verified on ${params.organization} official notice. Confirm branch & degree cutoff on notification.`,
-    branch_eligibility: /\bece\b|electronics/i.test(pageText)
+    branch_eligibility: /\bece\b|electronics/i.test(combinedText)
       ? 'ECE mentioned on notice (verify post details)'
       : 'Verify ECE eligibility in official notice',
     graduation_year_eligibility: 'Verify cutoff on official notice',
@@ -501,12 +505,12 @@ export function deterministicVerifyPortalNotice(params: {
     dates_verified: status === 'verified',
     verification_status: status,
     confidence: status === 'verified' ? 0.85 : 0.65,
-    profile_fit_verified: /\bece\b|electronics|all\s*graduates|engineering|b\.?tech/i.test(pageText),
+    profile_fit_verified: /\bece\b|electronics|all\s*graduates|engineering|b\.?tech/i.test(combinedText),
     compensation: null,
     evidence: [
       {
         field: 'official_portal_extract',
-        quote: extracted.evidenceQuote || pageText.slice(0, 180),
+        quote: extracted.evidenceQuote || combinedText.slice(0, 180),
       },
     ],
   };
@@ -677,21 +681,69 @@ async function fetchViaNodeHttpsStrictAia(
   }
 }
 
+export function extractPdfTextFromBuffer(pdfBuffer: Buffer): string {
+  const capped = pdfBuffer.subarray(0, 1_500_000);
+  const latin = capped.toString('latin1');
+  const chunks: string[] = [];
+
+  const pushDecodedText = (content: string) => {
+    const literalRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+    let m: RegExpExecArray | null;
+    while ((m = literalRegex.exec(content)) !== null && chunks.length < 4000) {
+      const cleaned = m[1]
+        .replace(/\\n|\\r|\\t/g, ' ')
+        .replace(/\\\(/g, '(')
+        .replace(/\\\)/g, ')')
+        .replace(/\\\\/g, '\\')
+        .replace(/[^\x20-\x7E]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length >= 2) chunks.push(cleaned);
+    }
+  };
+
+  let cursor = 0;
+  let streamsChecked = 0;
+  while (streamsChecked < 40 && chunks.join(' ').length < 12000) {
+    const startTag = latin.indexOf('stream', cursor);
+    if (startTag === -1) break;
+    const endTag = latin.indexOf('endstream', startTag + 6);
+    if (endTag === -1) break;
+    streamsChecked++;
+    let payloadStart = startTag + 6;
+    if (capped[payloadStart] === 0x0d && capped[payloadStart + 1] === 0x0a) payloadStart += 2;
+    else if (capped[payloadStart] === 0x0a || capped[payloadStart] === 0x0d) payloadStart += 1;
+
+    const slice = capped.subarray(payloadStart, endTag);
+    cursor = endTag + 9;
+    try {
+      const inflated = zlib.inflateSync(slice).toString('latin1');
+      pushDecodedText(inflated);
+    } catch {
+      pushDecodedText(slice.toString('latin1'));
+    }
+  }
+
+  return chunks.join(' ').replace(/\s+/g, ' ').trim().slice(0, 12000);
+}
+
 function buildSuccessPageResult(params: {
   url: string;
   finalUrl: string;
   status: number;
   contentType: string;
   rawText: string;
+  pdfBuffer?: Buffer;
 }): PageFetchResult {
-  if (params.contentType.includes('application/pdf')) {
+  if (params.contentType.includes('application/pdf') || params.url.toLowerCase().endsWith('.pdf')) {
+    const pdfText = params.pdfBuffer ? extractPdfTextFromBuffer(params.pdfBuffer) : '';
     return {
       ok: true,
       status: params.status,
       url: params.url,
       finalUrl: params.finalUrl,
       title: 'Official PDF Notification',
-      text: `Official PDF notice reachable at ${params.finalUrl}.`,
+      text: pdfText.length >= 80 ? pdfText : `Official PDF notice reachable at ${params.finalUrl}.`,
       rawHtml: '',
       contentType: params.contentType,
     };
@@ -781,13 +833,16 @@ export async function fetchOfficialPage(
       };
     }
 
-    const rawText = contentType.includes('application/pdf') ? '' : await response.text();
+    const isPdf = contentType.includes('application/pdf') || url.toLowerCase().endsWith('.pdf');
+    const pdfBuffer = isPdf ? Buffer.from(await response.arrayBuffer()) : undefined;
+    const rawText = isPdf ? '' : await response.text();
     return buildSuccessPageResult({
       url,
       finalUrl: response.url || url,
       status: response.status,
       contentType,
       rawText,
+      pdfBuffer,
     });
   } catch (primaryError) {
     // Fallback to Node https with legacy renegotiation + strict AIA intermediate cert resolution for Indian govt portals
@@ -806,13 +861,15 @@ export async function fetchOfficialPage(
           error: `HTTP ${legacyRes.status}`,
         };
       }
-      const rawText = legacyRes.contentType.includes('application/pdf') ? '' : legacyRes.bodyBuffer.toString('utf8');
+      const isPdf = legacyRes.contentType.includes('application/pdf') || url.toLowerCase().endsWith('.pdf');
+      const rawText = isPdf ? '' : legacyRes.bodyBuffer.toString('utf8');
       return buildSuccessPageResult({
         url,
         finalUrl: legacyRes.finalUrl,
         status: legacyRes.status,
         contentType: legacyRes.contentType,
         rawText,
+        pdfBuffer: isPdf ? legacyRes.bodyBuffer : undefined,
       });
     } catch {
       return {

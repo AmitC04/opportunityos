@@ -349,10 +349,21 @@ export default function Dashboard() {
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker
         .register('/sw.js', { scope: '/' })
-        .then((reg) => {
+        .then(async (reg) => {
           if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
-          if (reg.pushManager) {
-            reg.pushManager.getSubscription().then((s) => setPushEnabled(!!s));
+          const readyReg = await navigator.serviceWorker.ready;
+          if (readyReg.pushManager) {
+            const existingSub = await readyReg.pushManager.getSubscription();
+            if (existingSub) {
+              setPushEnabled(true);
+              if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+                fetch('/api/push/subscribe', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify(existingSub),
+                }).catch(() => {});
+              }
+            }
           }
         })
         .catch(() => {});
@@ -435,8 +446,9 @@ export default function Dashboard() {
 
   async function enablePush() {
     try {
-      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !settings?.vapidPublicKey) {
-        throw new Error('Push is not configured. Add VAPID keys and redeploy.');
+      const vapidKey = settings?.vapidPublicKey || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || '';
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !vapidKey) {
+        throw new Error('Push is not supported in this browser or VAPID keys are missing.');
       }
       const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
       if (isIOS && !isStandalone) {
@@ -444,12 +456,19 @@ export default function Dashboard() {
         throw new Error('On iPhone, add OpportunityOS to the Home Screen first, then tap Enable phone notifications.');
       }
       const permission = await Notification.requestPermission();
-      if (permission !== 'granted') throw new Error('Notification permission was not granted.');
+      if (permission !== 'granted') throw new Error('Notification permission was denied in browser settings.');
+
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
-      const sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(settings.vapidPublicKey),
-      });
+      if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      const readyReg = await navigator.serviceWorker.ready;
+      const existingSub = await readyReg.pushManager.getSubscription();
+      const sub =
+        existingSub ||
+        (await readyReg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(vapidKey),
+        }));
+
       const r = await fetch('/api/push/subscribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -457,8 +476,14 @@ export default function Dashboard() {
       });
       if (!r.ok) throw new Error((await r.json()).error || 'Unable to save notification subscription.');
       setPushEnabled(true);
-      setToast('Phone notifications are enabled.');
       await load();
+      // Immediately send a live push check so user sees confirmation on their phone
+      const testRes = await fetch('/api/notifications/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ type: 'general' }),
+      });
+      setToast(testRes.ok ? 'Phone alerts enabled & test alert sent to this device.' : 'Phone notifications registered for this device.');
     } catch (e) {
       setToast(e instanceof Error ? e.message : 'Could not enable notifications.');
     }
@@ -1170,15 +1195,28 @@ export default function Dashboard() {
                       <BellRing size={19} />
                     </div>
                     <div className="push-copy">
-                      <h3>{pushEnabled ? 'Phone alerts are on' : 'Get alerts on your phone'}</h3>
+                      <h3>
+                        {pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0
+                          ? `Phone alerts on (${settings?.channels.web_push_subscriptions} device)`
+                          : 'Get alerts on your phone'}
+                      </h3>
                       <p>
-                        {pushEnabled
-                          ? 'This device is subscribed to OpportunityOS.'
-                          : 'Install OpportunityOS as an app and enable push notifications for daily reminders.'}
+                        {pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0
+                          ? 'Subscribed for 08:00 AM IST Daily Briefing & deadline reminders.'
+                          : '0 devices registered yet — tap below on your phone browser/app to enable daily alerts.'}
                       </p>
                     </div>
-                    <button className="outline-btn full" onClick={pushEnabled ? install : enablePush}>
-                      {pushEnabled ? (isStandalone ? 'App installed' : 'Install OpportunityOS App') : 'Enable phone notifications'}{' '}
+                    <button
+                      className="outline-btn full"
+                      onClick={
+                        pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0
+                          ? () => testNotifications('general')
+                          : enablePush
+                      }
+                    >
+                      {pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0
+                        ? 'Send test alert to phone'
+                        : 'Enable phone notifications'}{' '}
                       <ChevronRight size={15} />
                     </button>
                   </div>
@@ -1401,9 +1439,13 @@ export default function Dashboard() {
                     name="Web push"
                     description={`Registered devices: ${settings?.channels.web_push_subscriptions ?? 0}`}
                     ready={!!settings?.channels.web_push}
-                    active={pushEnabled}
+                    active={pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0}
                     action={enablePush}
-                    actionLabel={pushEnabled ? 'Enabled' : 'Enable on this device'}
+                    actionLabel={
+                      pushEnabled && (settings?.channels.web_push_subscriptions ?? 0) > 0
+                        ? 'Enabled'
+                        : 'Enable on this device'
+                    }
                   />
                   <Channel
                     icon={<Activity />}

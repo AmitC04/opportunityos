@@ -471,8 +471,11 @@ function parsePibRssItems(xml: string): Array<{ title: string; link: string; des
   return items.slice(0, 6);
 }
 
-export function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Array<{ url: string; label: string }> {
-  const links: Array<{ url: string; label: string }> = [];
+export function extractPortalNoticeLinks(
+  baseUrl: string,
+  rawHtml: string
+): Array<{ url: string; label: string; context: string }> {
+  const links: Array<{ url: string; label: string; context: string }> = [];
   const seen = new Set<string>();
   const bodyOnly = rawHtml
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -483,7 +486,7 @@ export function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Arra
   const anchorRegex = /<a\s+[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match: RegExpExecArray | null;
 
-  while ((match = anchorRegex.exec(bodyOnly)) !== null && links.length < 6) {
+  while ((match = anchorRegex.exec(bodyOnly)) !== null && links.length < 8) {
     const href = match[1].trim();
     const label = match[2]
       .replace(/<[^>]+>/g, ' ')
@@ -514,7 +517,14 @@ export function extractPortalNoticeLinks(baseUrl: string, rawHtml: string): Arra
       const resolved = cleanTrackingUrl(new URL(href, baseUrl).toString());
       if (!domainFor(resolved) || seen.has(resolved)) continue;
       seen.add(resolved);
-      links.push({ url: resolved, label });
+      const startCtx = Math.max(0, (match.index ?? 0) - 220);
+      const endCtx = Math.min(bodyOnly.length, (match.index ?? 0) + match[0].length + 280);
+      const context = bodyOnly
+        .slice(startCtx, endCtx)
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      links.push({ url: resolved, label, context });
     } catch {
       // ignore invalid URL
     }
@@ -740,18 +750,19 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
       return;
     }
 
-    // Crawl newly linked recruitment / admission notices from official portal body content
+    // Crawl newly linked recruitment / admission notices & PDFs with HTML table/row context
     const noticeLinks = extractPortalNoticeLinks(page.finalUrl || portal.url, page.rawHtml);
-    for (const noticeLink of noticeLinks.slice(0, 3)) {
+    for (const noticeLink of noticeLinks.slice(0, 4)) {
       if (byUrl.has(noticeLink.url)) {
         result.skipped++;
         continue;
       }
-      const subPage = await fetchOfficialPage(noticeLink.url, { maxAttempts: 1, timeoutMs: 4000 });
+      const subPage = await fetchOfficialPage(noticeLink.url, { maxAttempts: 1, timeoutMs: 5000 });
       if (!subPage.ok) continue;
 
+      const combinedForVerify = `${noticeLink.context}\n${subPage.text}`.trim();
       const verified = hasOpenAi
-        ? await parseAndVerify(noticeLink.url, portal.category, subPage.text, portal.organization)
+        ? await parseAndVerify(noticeLink.url, portal.category, combinedForVerify, portal.organization)
         : deterministicVerifyPortalNotice({
             url: noticeLink.url,
             category: portal.category,
@@ -759,6 +770,7 @@ export async function runDiscovery(scanRunId: string | null = null): Promise<Dis
             organization: portal.organization,
             title: noticeLink.label,
             pageText: subPage.text,
+            contextText: noticeLink.context,
           });
 
       if (verified) {

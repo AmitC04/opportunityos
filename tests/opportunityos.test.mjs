@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 
 import {
   buildDedupeKey,
@@ -12,7 +13,9 @@ import {
 } from '../lib/dedupe.ts';
 import {
   compensationBelowTarget,
+  deterministicVerifyPortalNotice,
   extractDatesFromText,
+  extractPdfTextFromBuffer,
   isEligibleIndiaOrRemoteLocation,
   normalizeHumanDateToIso,
   quoteIsEvidence,
@@ -325,12 +328,39 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
     <main>
       <a href="/Shortlist2026.html">Advt No. ISRO:ICRB:03:2026 candidates shortlisted for interview Read More</a>
       <a href="/events">OpenSSF Events Calendar 2027</a>
-      <a href="/Advt2027.html">View Exam Details Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment Read More</a>
+      <tr><td><a href="/Advt2027.pdf">View Exam Details Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment Read More</a></td><td>Last date 15th Feb 2027</td></tr>
       <a href="/schedule.html">GATE 2027 Examination Schedule and Notification Details</a>
     </main>
   `;
   const links = extractPortalNoticeLinks('https://www.isro.gov.in/Careers.html', samplePortalHtml);
   assert.equal(links.length, 2);
-  assert.equal(links[0].url, 'https://www.isro.gov.in/Advt2027.html');
+  assert.equal(links[0].url, 'https://www.isro.gov.in/Advt2027.pdf');
   assert.equal(links[0].label, 'Advt No. ISRO:ICRB:01:2027 Scientist Engineer Electronics Recruitment');
+  assert.match(links[0].context, /15th Feb 2027/);
+
+  assert.equal(normalizeHumanDateToIso('10th November 2026'), '2026-11-10');
+  assert.equal(normalizeHumanDateToIso('12 th October 2026'), '2026-10-12');
+  const ordinalDates = extractDatesFromText(
+    'Submission valid till 15th Feb 2027. Commencement of examination 28th Mar 2027.'
+  );
+  assert.equal(ordinalDates.deadline, '2027-02-15');
+  assert.equal(ordinalDates.examDate, '2027-03-28');
+
+  const pdfPayload = zlib.deflateSync(Buffer.from('BT (NABARD Grade A Recruitment 2027 Last date 18th Feb 2027) Tj ET', 'latin1'));
+  const syntheticPdf = Buffer.concat([Buffer.from('stream\n', 'latin1'), pdfPayload, Buffer.from('\nendstream', 'latin1')]);
+  const extractedPdfText = extractPdfTextFromBuffer(syntheticPdf);
+  assert.match(extractedPdfText, /NABARD Grade A/);
+
+  const verifiedWithContext = deterministicVerifyPortalNotice({
+    url: 'https://www.isro.gov.in/Advt2027.pdf',
+    category: 'psu',
+    subcategory: 'Central R&D',
+    organization: 'ISRO',
+    title: links[0].label,
+    pageText: 'Official PDF notice reachable at https://www.isro.gov.in/Advt2027.pdf.',
+    contextText: `${links[0].label} — Last date to apply 15th Feb 2027`,
+  });
+  assert.ok(verifiedWithContext);
+  assert.equal(verifiedWithContext.application_deadline, '2027-02-15');
+  assert.equal(verifiedWithContext.verification_status, 'verified');
 });
