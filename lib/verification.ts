@@ -414,6 +414,14 @@ export function extractDatesFromText(pageText: string): {
     }
 
     if (
+      /\b(degree\s*requirements?|qualifying\s*exam(?:ination)?|final\s*year|mark\s*sheet|graduation|pass(?:ing)?\s*certificate|provisional\s*certificate|eligible\s*candidates?)\b/i.test(
+        lowerPrefix
+      )
+    ) {
+      continue;
+    }
+
+    if (
       !deadline &&
       /\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until|up\s*to)|submission\s*(?:ends|deadline|last\s*date|till)|valid\s*(?:till|until|up\s*to)|on\s*or\s*before|latest\s*by|end\s*date|extended\s*(?:till|to|up\s*to))\b|(?:\bto\s*:?$|\s+-\s+$)/i.test(
         lowerPrefix
@@ -454,19 +462,32 @@ export function deterministicVerifyPortalNotice(params: {
 }): VerifiedOpportunity | null {
   const cleanUrl = cleanTrackingUrl(params.url);
   const title = params.title.trim();
-  const combinedText = `${params.contextText || ''} ${params.pageText}`.replace(/\s+/g, ' ').trim();
+  const hasRichPageText = params.pageText.length >= 160 && !params.pageText.startsWith('Official PDF notice reachable at');
+  const combinedText = (hasRichPageText ? params.pageText : `${params.contextText || ''} ${params.pageText}`)
+    .replace(/\s+/g, ' ')
+    .trim();
 
+  if (
+    /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
+      title
+    )
+  ) {
+    return null;
+  }
   if (!title || combinedText.length < 70) return null;
   if (!titleGroundedInPage(title, combinedText)) return null;
   if (requiresPhysicalEnduranceTest(`${title} ${combinedText.slice(0, 3000)}`)) return null;
 
   const extracted = extractDatesFromText(combinedText);
-  // Strict bar: only add brand-new portal notices when at least one verifiable future date OR active open notification context exists
+  // Strict bar: only add brand-new portal notices when at least one verifiable future/active date exists
   if (!extracted.deadline && !extracted.examDate && !extracted.openDate) {
     return null;
   }
 
   const today = todayInIST();
+  if (extracted.deadline && extracted.deadline < today && (!extracted.examDate || extracted.examDate < today)) {
+    return null;
+  }
   const status: VerificationStatus =
     extracted.deadline && extracted.deadline < today
       ? 'closed'

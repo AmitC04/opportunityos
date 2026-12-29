@@ -341,10 +341,15 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
   assert.equal(normalizeHumanDateToIso('10th November 2026'), '2026-11-10');
   assert.equal(normalizeHumanDateToIso('12 th October 2026'), '2026-10-12');
   const ordinalDates = extractDatesFromText(
-    'Submission valid till 15th Feb 2027. Commencement of examination 28th Mar 2027.'
+    'Submission valid till 15th Feb 2027. Candidates must complete degree requirements latest by June 15, 2027. Commencement of examination 28th Mar 2027.'
   );
   assert.equal(ordinalDates.deadline, '2027-02-15');
   assert.equal(ordinalDates.examDate, '2027-03-28');
+
+  const degreeOnlyDates = extractDatesFromText(
+    'Candidates must complete all degree requirements latest by June 15, 2027.'
+  );
+  assert.equal(degreeOnlyDates.deadline, null);
 
   const pdfPayload = zlib.deflateSync(Buffer.from('BT (NABARD Grade A Recruitment 2027 Last date 18th Feb 2027) Tj ET', 'latin1'));
   const syntheticPdf = Buffer.concat([Buffer.from('stream\n', 'latin1'), pdfPayload, Buffer.from('\nendstream', 'latin1')]);
@@ -363,4 +368,14 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
   assert.ok(verifiedWithContext);
   assert.equal(verifiedWithContext.application_deadline, '2027-02-15');
   assert.equal(verifiedWithContext.verification_status, 'verified');
+
+  const rejectedExpiredNotice = deterministicVerifyPortalNotice({
+    url: 'https://gate2027.iitm.ac.in/rej_app_list',
+    category: 'pg_entrance',
+    subcategory: 'M.Tech',
+    organization: 'IIT Madras',
+    title: 'GATE 2027 Rejected Applications',
+    pageText: 'List of rejected applications last date 14 Nov 2026.',
+  });
+  assert.equal(rejectedExpiredNotice, null);
 });

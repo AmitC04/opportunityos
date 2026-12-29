@@ -499,7 +499,7 @@ export function extractPortalNoticeLinks(
       /^(apply\s*online|read\s*more|exam\s*centers?|recruitment\s*calendar|home|click\s*here|view\s*all|status\s*of\s*recruitment\s*cases|online\s*recruitment\s*application)/i.test(
         label
       ) ||
-      /\b(shortlisted|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
+      /\b(rejected\s*applications?|selection\s*panel|provisional\s*panel|shortlisted|waitlist|merit\s*list|final\s*result|interview\s*schedule|events?\s*calendar|admit\s*card|answer\s*key|objections?|declaration\s*of\s*result|cut-off|marks\s*information)\b/i.test(
         label
       )
     ) {
@@ -521,6 +521,8 @@ export function extractPortalNoticeLinks(
       const endCtx = Math.min(bodyOnly.length, (match.index ?? 0) + match[0].length + 280);
       const context = bodyOnly
         .slice(startCtx, endCtx)
+        .replace(/^[^<]*>/, ' ')
+        .replace(/<[^>]*$/, ' ')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
