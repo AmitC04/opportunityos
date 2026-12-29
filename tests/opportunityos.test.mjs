@@ -347,7 +347,7 @@ test('primary discovery prioritizes govt, open source, and pg entrance portals a
   assert.equal(ordinalDates.examDate, '2027-03-28');
 
   const degreeOnlyDates = extractDatesFromText(
-    'Candidates must complete all degree requirements latest by June 15, 2027.'
+    'Candidates must complete all degree requirements latest by June 15, 2027. The internship runs from Dec 7, 2026 to March 8, 2027.'
   );
   assert.equal(degreeOnlyDates.deadline, null);
 

@@ -423,9 +423,11 @@ export function extractDatesFromText(pageText: string): {
 
     if (
       !deadline &&
-      /\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until|up\s*to)|submission\s*(?:ends|deadline|last\s*date|till)|valid\s*(?:till|until|up\s*to)|on\s*or\s*before|latest\s*by|end\s*date|extended\s*(?:till|to|up\s*to))\b|(?:\bto\s*:?$|\s+-\s+$)/i.test(
+      (/\b(?:last\s*date|deadline|closing\s*date|closes?\s*(?:on|by)?|apply\s*(?:by|before|till|until|up\s*to)|submission\s*(?:ends|deadline|last\s*date|till)|valid\s*(?:till|until|up\s*to)|on\s*or\s*before|latest\s*by|end\s*date|extended\s*(?:till|to|up\s*to))\b/i.test(
         lowerPrefix
-      )
+      ) ||
+        (/\b(?:application|registration|submission|correction)\s+(?:window|dates?|period)\b/i.test(rawPrefix.toLowerCase()) &&
+          /(?:\bto\s*:?$|\s+-\s+$)/i.test(lowerPrefix)))
     ) {
       deadline = iso;
       if (!evidenceQuote) evidenceQuote = localCtx;
